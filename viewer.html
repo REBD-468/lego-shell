@@ -31,7 +31,7 @@ main.drop{outline:3px dashed var(--go);outline-offset:-10px}
  <div class="row"><label><span>壁厚 mm</span><input id="wall" type="number" step="0.1" min="0.4"></label><label><span>间隙 mm</span><input id="clearance" type="number" step="0.1" min="0.1"></label></div>
  <label><span>开合方向</span><select id="open_axis"><option value="z">上下</option><option value="x">左右 (X)</option><option value="y">前后 (Y)</option></select></label>
  <label><span>实物最长边 mm（FBX、GLB 等建议填）</span><input id="real_size" type="number" min="0"></label>
- <label><span>LDraw 零件库路径（缺零件时填）</span><input id="ldraw_library" placeholder="C:/LDraw 或 complete.zip"></label>
+ <label><span>LDraw 零件库路径（留空用内置）</span><input id="ldraw_library" placeholder="内置：ldraw 文件夹"></label>
  <label class="chk"><input type="checkbox" id="main_body_only">忽略旁边的人仔、铭牌</label>
  <label class="chk"><input type="checkbox" id="lighten">Voronoi 镂空减重</label>
  <label class="chk"><input type="checkbox" id="reinforce">自动加固细长突出件</label>

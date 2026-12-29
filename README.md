@@ -46,8 +46,9 @@ python lego_shell.py --set 7140-1 --dry-run             # 只看方案，不生�
 1. 到 https://library.ldraw.org/omr/sets 找到套装并下载，放进 `models/`，文件名以套装编号开头。
    没有收录就在 BrickLink Studio 里搭好，直接用 `.io` 文件。
    旧版 Studio 的 `.io` 有加密，读不了时改用 Export as LDraw 导出。
-2. 下载 LDraw 零件库 `complete.zip`，把路径填进 `config.toml` 的 `ldraw_library`，不用解压。
-   只需要做一次。
+2. 下载 https://library.ldraw.org/library/updates/complete.zip ，不用解压，放成 `ldraw/complete.zip`，
+   程序会自动使用。只需要做一次。仍缺零件时，把非官方零件包 `ldrawunf.zip` 也放进 `ldraw/`。
+   这个文件夹不会提交到 Git，换电脑时要再放一次。
 3. 运行上面的命令。
 
 ## 用 Unity 或扫描得到的模型

@@ -33,6 +33,14 @@ class UserError(Exception):
 
 # ---------------------------------------------------------------- 读取模型
 
+def builtin_libraries():
+    """项目里 ldraw/ 文件夹中的零件库：解压好的目录或 zip，官方库优先。"""
+    home = Path(__file__).resolve().parent / "ldraw"
+    found = [d for d in (home, home / "ldraw") if (d / "parts").is_dir()]
+    zips = sorted(home.glob("*.zip"), key=lambda p: (p.name.lower() != "complete.zip", p.name.lower()))
+    return found + zips
+
+
 class LDraw:
     """读取 LDraw 模型，输出表面采样点（毫米，Z 朝上）。"""
 
@@ -40,20 +48,20 @@ class LDraw:
         self.step = step / LDU
         self.files, self.tri_cache, self.pt_cache = {}, {}, {}
         self.missing = set()
-        self.dirs, self.zip, self.zip_names = [], None, {}
-        if library:
-            lib = Path(library)
-            if lib.is_file():
-                self.zip = zipfile.ZipFile(lib)
-                for n in self.zip.namelist():
-                    key = n.lower()
-                    self.zip_names[key.removeprefix("ldraw/")] = n
-            elif lib.is_dir():
-                self.dirs = [lib / d for d in
-                             ("parts", "p", "models", "unofficial/parts", "unofficial/p",
-                              "UnOfficial/parts", "UnOfficial/p")]
-            else:
-                raise UserError(f"找不到 LDraw 零件库：{library}")
+        self.dirs, self.zips = [], []
+        if library and not Path(library).exists():
+            raise UserError(f"找不到 LDraw 零件库：{library}")
+        for lib in ([Path(library)] if library else []) + builtin_libraries():
+            if lib.is_dir():
+                self.dirs += [lib / d for d in
+                              ("parts", "p", "models", "unofficial/parts", "unofficial/p",
+                               "UnOfficial/parts", "UnOfficial/p")]
+                continue
+            try:
+                z = zipfile.ZipFile(lib)
+            except (zipfile.BadZipFile, OSError):
+                raise UserError(f"零件库 {lib.name} 打不开，可能没下载完整，请重新下载。")
+            self.zips.append((z, {n.lower().removeprefix("ldraw/"): n for n in z.namelist()}))
         self.dirs.append(path.parent)
         self.main = self._load_model(path)
 
@@ -86,11 +94,9 @@ class LDraw:
             if p.is_file():
                 text = p.read_text("utf-8", errors="replace")
                 break
-        if text is None and self.zip:
-            for d in ("parts/", "p/", "models/"):
-                if d + key in self.zip_names:
-                    text = self.zip.read(self.zip_names[d + key]).decode("utf-8", "replace")
-                    break
+        if text is None:
+            text = next((z.read(names[d + key]).decode("utf-8", "replace") for z, names in self.zips
+                         for d in ("parts/", "p/", "models/") if d + key in names), None)
         if text is None:
             # 打包过的模型会带目录前缀，例如 parts/3001.dat
             for d in ("parts/", "p/", "models/"):
@@ -153,8 +159,9 @@ class LDraw:
             for p in (d / "LDConfig.ldr", d.parent / "LDConfig.ldr"):
                 if p.is_file():
                     lines += p.read_text("utf-8", errors="replace").splitlines()
-        if self.zip and "ldconfig.ldr" in self.zip_names:
-            lines += self.zip.read(self.zip_names["ldconfig.ldr"]).decode("utf-8", "replace").splitlines()
+        for z, names in self.zips:
+            if "ldconfig.ldr" in names:
+                lines += z.read(names["ldconfig.ldr"]).decode("utf-8", "replace").splitlines()
         out = dict(BASIC_COLOURS)
         for line in lines:
             m = re.search(r"!COLOUR\s.*?CODE\s+(\d+)\s+VALUE\s+#([0-9A-Fa-f]{6})", line)
@@ -383,8 +390,9 @@ def load_points(path, cfg, step):
     if ld.missing:
         names = ", ".join(sorted(ld.missing)[:8])
         raise UserError(f"缺少 {len(ld.missing)} 个零件定义（{names} ...），缺零件算出的壳会撞到积木。\n"
-                        f"请下载 LDraw 零件库 complete.zip（https://library.ldraw.org），"
-                        f"并在 config.toml 的 ldraw_library 里填它的路径。")
+                        + ("这些可能是非官方零件，请下载 ldrawunf.zip，也放进项目的 ldraw 文件夹。" if ld.zips or builtin_libraries()
+                           else "请下载 https://library.ldraw.org/library/updates/complete.zip，"
+                                "不用解压，放进项目的 ldraw 文件夹。"))
     if len(pts) == 0:
         raise UserError("模型里没有任何几何体")
     return pts, ld.view_tris()

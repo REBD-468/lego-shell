@@ -5,8 +5,7 @@
 set  = "889-1"           # 套装编号：在 models_dir 里找文件名以它开头的模型
 file = ""                # 或者直接写模型路径（.mpd .ldr .io .fbx .glb .stl .obj 等），填了就忽略 set
 models_dir = "models"
-ldraw_library = ""       # LDraw 零件库目录或 complete.zip，例如 "C:/LDraw"
-                         # 模型文件自带全部零件时可以留空
+ldraw_library = ""       # 留空时自动用项目 ldraw/ 文件夹里的零件库；也可写别处的目录或 zip
 main_body_only = false   # true 时忽略旁边不相连的人仔、铭牌等，只包最大的主体
 
 # 下面三项只用于 fbx / glb / gltf / stl / obj / ply / 3mf
