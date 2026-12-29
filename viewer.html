@@ -1,0 +1,117 @@
+<!DOCTYPE html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>乐高保护壳预览</title>
+<style>
+:root{--bg:#eef0f2;--panel:#fff;--ink:#1d2329;--dim:#5d6873;--line:#d9dee3;--go:#1f5fae;--bad:#a32020}
+@media(prefers-color-scheme:dark){:root{--bg:#1b1f24;--panel:#262b31;--ink:#e8ebee;--dim:#9aa5b0;--line:#3a424a;--go:#4d8fe0;--bad:#ff8f8f}}
+*{box-sizing:border-box}body{margin:0;height:100vh;display:flex;background:var(--bg);color:var(--ink);font:14px/1.5 system-ui,"Microsoft YaHei",sans-serif}
+aside{width:310px;flex:none;overflow:auto;background:var(--panel);border-right:1px solid var(--line);padding:16px}
+main{flex:1;position:relative;min-width:0}canvas{width:100%;height:100%;display:block;touch-action:none;cursor:grab}
+h1{font-size:17px;margin:0 0 12px}h2{font-size:13px;margin:20px 0 8px;color:var(--dim);font-weight:600}
+label{display:block;margin:8px 0}label>span{display:flex;justify-content:space-between;color:var(--dim);font-size:13px}
+input:not([type=range]):not([type=checkbox]),select{width:100%;padding:6px 8px;border:1px solid var(--line);border-radius:5px;background:var(--bg);color:var(--ink);font:inherit}
+input[type=range]{width:100%;accent-color:var(--go)}.row{display:flex;gap:8px}.row>*{flex:1;min-width:0}.chk{display:flex;gap:7px;align-items:center}
+button,a.btn{display:block;width:100%;padding:9px;margin-top:12px;border:0;border-radius:5px;background:var(--go);color:#fff;font:inherit;font-weight:600;text-align:center;text-decoration:none;cursor:pointer}
+button:disabled{opacity:.55;cursor:wait}:focus-visible{outline:2px solid var(--go);outline-offset:2px}
+#msg{white-space:pre-wrap;margin-top:10px;font-size:13px;overflow-wrap:anywhere}#msg.bad{color:var(--bad)}
+table{width:100%;border-collapse:collapse;font-size:12px;font-variant-numeric:tabular-nums}td{padding:3px 2px;border-top:1px solid var(--line)}td:nth-child(n+2){text-align:right}
+i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}[hidden]{display:none!important}
+.seg button{margin-top:0;padding:7px 2px;font-size:13px;background:var(--bg);color:var(--ink);border:1px solid var(--line);font-weight:400}.seg button.on{background:var(--go);color:#fff;border-color:var(--go)}
+.plain{background:none;color:var(--go);padding:4px;margin-top:4px;font-weight:400}#boxinfo{font-size:13px;margin-top:8px;color:var(--dim);font-variant-numeric:tabular-nums}
+#band{position:absolute;border:2px solid var(--go);background:color-mix(in srgb,var(--go) 18%,transparent);pointer-events:none}
+#hint{position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);pointer-events:none;padding:20px;text-align:center}
+main.drop{outline:3px dashed var(--go);outline-offset:-10px}
+@media(max-width:700px){body{flex-direction:column}aside{width:auto;height:48vh;border:0;border-bottom:1px solid var(--line)}}
+</style></head><body>
+<aside><h1 id="title">乐高保护壳</h1>
+<form id="form" hidden>
+ <label><span>模型文件</span><input type="file" id="file" accept=".mpd,.ldr,.io,.fbx,.glb,.obj,.stl,.ply,.3mf"></label>
+ <label><span>打印机成型尺寸 X / Y / Z (mm)</span><div class="row"><input id="px" type="number" min="30" aria-label="X"><input id="py" type="number" min="30" aria-label="Y"><input id="pz" type="number" min="30" aria-label="Z"></div></label>
+ <label><span>分块：auto、总块数或 2x1x1x1</span><input id="split"></label>
+ <div class="row"><label><span>壁厚 mm</span><input id="wall" type="number" step="0.1" min="0.4"></label><label><span>间隙 mm</span><input id="clearance" type="number" step="0.1" min="0.1"></label></div>
+ <label><span>开合方向</span><select id="open_axis"><option value="z">上下</option><option value="x">左右 (X)</option><option value="y">前后 (Y)</option></select></label>
+ <label><span>实物最长边 mm（FBX、GLB 等建议填）</span><input id="real_size" type="number" min="0"></label>
+ <label><span>LDraw 零件库路径（缺零件时填）</span><input id="ldraw_library" placeholder="C:/LDraw 或 complete.zip"></label>
+ <label class="chk"><input type="checkbox" id="main_body_only">忽略旁边的人仔、铭牌</label>
+ <label class="chk"><input type="checkbox" id="lighten">Voronoi 镂空减重</label>
+ <label class="chk"><input type="checkbox" id="reinforce">自动加固细长突出件</label>
+ <div class="row"><label><span>孔距 mm</span><input id="cell_size" type="number" step="0.5"></label><label><span>筋宽 mm</span><input id="strut" type="number" step="0.1"></label><label><span>加厚 mm</span><input id="extra_wall" type="number" step="0.1" min="0"></label></div>
+ <h2>包裹范围</h2>
+ <div class="row seg"><button type="button" data-v="2">俯视框选</button><button type="button" data-v="1">正视框选</button><button type="button" data-v="0">侧视框选</button></div>
+ <div id="boxinfo">先选择模型文件</div><button type="button" id="boxall" class="plain">恢复为整个模型</button>
+ <button id="go">生成保护壳</button><div id="msg" role="status"></div>
+</form>
+<div id="view" hidden>
+ <a class="btn" id="dl" hidden>下载全部 STL (.zip)</a>
+ <h2>包裹效果</h2>
+ <label><span>壳不透明度<b id="o1"></b></span><input type="range" id="alpha" min="0" max="100" value="45"></label>
+ <label><span>拆开<b id="o2"></b></span><input type="range" id="explode" min="0" max="100" value="0"></label>
+ <label><span>剖切<b id="o3"></b></span><input type="range" id="cut" min="0" max="100" value="100"></label>
+ <label><span>剖切方向</span><select id="cutaxis"><option value="0">X</option><option value="1">Y</option><option value="2">Z</option></select></label>
+ <div class="row"><label class="chk"><input type="checkbox" id="s0" checked>积木</label><label class="chk"><input type="checkbox" id="s1" checked>上壳</label><label class="chk"><input type="checkbox" id="s2" checked>下壳</label></div>
+ <label class="chk"><input type="checkbox" id="hot">标红识别出的突出件</label>
+ <h2>打印件</h2><table id="parts"></table><p id="sum"></p>
+</div></aside>
+<main id="stage"><canvas id="c"></canvas><div id="band" hidden></div><div id="hint">选择或拖入模型文件，然后点“生成保护壳”</div></main>
+<script>
+const APP=/*APP*/null/*END*/, DATA=/*DATA*/null/*END*/;
+const $=id=>document.getElementById(id), cv=$('c'), gl=cv.getContext('webgl2',{antialias:true});
+if(!gl)$('hint').textContent='这个浏览器不支持 WebGL 2，无法显示预览';
+const VS=`#version 300 es
+in vec3 p;uniform vec3 lo,off;uniform float s;uniform mat4 m;out vec3 w,r;void main(){r=p*s+lo;w=r+off;gl_Position=m*vec4(w,1.);}`;
+const FS=`#version 300 es
+precision highp float;in vec3 w,r;uniform vec4 col;uniform vec3 eye;uniform vec4 clip;out vec4 o;
+void main(){if(dot(r,clip.xyz)>clip.w)discard;vec3 n=normalize(cross(dFdx(w),dFdy(w))),v=normalize(eye-w);if(dot(n,v)<0.)n=-n;
+float l=.5+.35*max(dot(n,normalize(vec3(.4,-.5,.8))),0.)+.2*dot(n,v);vec3 c=col.rgb*l;if(!gl_FrontFacing&&col.a<2.)c=c*.72;if(col.a>2.5)c=col.rgb;o=vec4(c,min(col.a,1.));}`;
+let prog,U={},scene=null,cam={az:-.9,el:.5,d:1,t:[0,0,0]};
+if(gl){prog=gl.createProgram();for(const[t,s]of[[gl.VERTEX_SHADER,VS],[gl.FRAGMENT_SHADER,FS]]){const h=gl.createShader(t);gl.shaderSource(h,s);gl.compileShader(h);if(!gl.getShaderParameter(h,gl.COMPILE_STATUS))throw Error(gl.getShaderInfoLog(h));gl.attachShader(prog,h)}
+gl.bindAttribLocation(prog,0,'p');gl.linkProgram(prog);gl.useProgram(prog);for(const n of['lo','off','s','m','col','eye','clip'])U[n]=gl.getUniformLocation(prog,n);gl.enable(gl.DEPTH_TEST);gl.blendFuncSeparate(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA,gl.ONE,gl.ONE_MINUS_SRC_ALPHA)}
+const bytes=b=>Uint8Array.from(atob(b),c=>c.charCodeAt(0)).buffer;
+function upload(g){const a=gl.createVertexArray();gl.bindVertexArray(a);const bs=[gl.ARRAY_BUFFER,gl.ELEMENT_ARRAY_BUFFER].map(t=>{const b=gl.createBuffer();gl.bindBuffer(t,b);return b});
+gl.bufferData(gl.ARRAY_BUFFER,bytes(g.pos),gl.STATIC_DRAW);const ix=bytes(g.idx);gl.bufferData(gl.ELEMENT_ARRAY_BUFFER,ix,gl.STATIC_DRAW);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.UNSIGNED_SHORT,false,8,0);gl.bindVertexArray(null);return{...g,pos:0,idx:0,a,bs,n:ix.byteLength/4}}
+function show(d,keep){const old=scene&&keep?{...cam}:null;if(scene)for(const g of[...scene.model,...scene.parts]){gl.deleteVertexArray(g.a);g.bs.forEach(b=>gl.deleteBuffer(b))}
+scene={...d,model:d.model.map(upload),parts:d.parts.map(upload)};cam.t=d.lo.map((v,i)=>(v+d.hi[i])/2);cam.r=Math.hypot(...d.lo.map((v,i)=>d.hi[i]-v))/2;cam.d=cam.r*2.5;if(old)cam={...old,t:cam.t,r:cam.r,d:cam.d};
+$('title').textContent=d.title;$('hint').hidden=true;$('view').hidden=!d.parts.length;const t=$('parts');t.textContent='';
+for(const p of d.parts){const r=t.insertRow(),c=r.insertCell(),i=document.createElement('i');i.style.background=`rgb(${p.color})`;c.append(i,p.name);r.insertCell().textContent=p.size.join('×');r.insertCell().textContent=p.grams+' g'}
+$('sum').textContent=`共 ${d.parts.length} 件，约 ${d.grams} g（不含支撑），与积木最小间隙约 ${d.gap} mm`;draw()}
+const sub=(a,b)=>a.map((v,i)=>v-b[i]),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],norm=a=>{const l=Math.hypot(...a);return a.map(v=>v/l)};
+function basis(){const c=Math.cos(cam.el),f=[c*Math.cos(cam.az),c*Math.sin(cam.az),Math.sin(cam.el)],x=norm([-f[1],f[0],0]);return{f,x,y:cross(f,x)}}
+let box=[0,1,0,1,0,1],sel=null,lines=null;let queued=0;function draw(){if(!queued){queued=1;requestAnimationFrame(paint)}}
+function paint(){queued=0;$('o1').textContent=$('alpha').value+'%';$('o2').textContent=$('explode').value+'%';$('o3').textContent=$('cut').value==100?'关':$('cut').value+'%';if(!gl||!scene)return;
+const k=Math.min(devicePixelRatio||1,2),W=cv.clientWidth*k|0,H=cv.clientHeight*k|0;if(cv.width!=W||cv.height!=H){cv.width=W;cv.height=H}gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.depthMask(true);gl.colorMask(true,true,true,true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+const{f,x,y}=basis(),e=cam.t.map((v,i)=>v+f[i]*cam.d),n=Math.max(cam.d-cam.r*3.5,cam.d*.02),F=cam.d+cam.r*4,q=1/Math.tan(.35),a=W/H,z=(F+n)/(n-F),zz=2*F*n/(n-F),A=a<1?q:q/a,B=a<1?q*a:q;
+const m=new Float32Array(16);for(let i=0;i<3;i++){m[i*4]=A*x[i];m[i*4+1]=B*y[i];m[i*4+2]=z*f[i];m[i*4+3]=-f[i]}m[12]=-A*dot(x,e);m[13]=-B*dot(y,e);m[14]=-z*dot(f,e)+zz;m[15]=dot(f,e);if(sel!==null){const D=cam.d;for(let i=0;i<3;i++){m[i*4]/=D;m[i*4+1]/=D;m[i*4+2]=-f[i]/(cam.r*4);m[i*4+3]=0}m[12]=-A*dot(x,cam.t)/D;m[13]=-B*dot(y,cam.t)/D;m[14]=dot(f,cam.t)/(cam.r*4);m[15]=1}cam.m=m;
+gl.uniformMatrix4fv(U.m,false,m);gl.uniform3fv(U.eye,e);gl.uniform3fv(U.lo,scene.qlo);gl.uniform1f(U.s,scene.qs);
+const ax=+$('cutaxis').value,cp=[0,0,0,1e9],ct=$('cut').value/100;if(ct<1){cp[ax]=1;cp[3]=scene.lo[ax]+(scene.hi[ax]-scene.lo[ax])*ct}
+const X=$('explode').value/100,al=$('alpha').value/100,go=(g,o,c,l)=>{gl.uniform3fv(U.off,o);gl.uniform4f(U.col,g.color[0]/255,g.color[1]/255,g.color[2]/255,c);gl.uniform4fv(U.clip,l);gl.bindVertexArray(g.a);gl.drawElements(gl.TRIANGLES,g.n,gl.UNSIGNED_INT,0)};
+gl.disable(gl.BLEND);gl.depthFunc(gl.LESS);if($('s0').checked)scene.model.forEach(g=>go(g.hot&&$('hot').checked?{...g,color:[230,30,60]}:g,[0,0,0],2,[0,0,0,1e9]));
+const P=scene.parts.filter(p=>$(p.side=='upper'?'s1':'s2').checked),all=c=>P.forEach(p=>go(p,p.offset.map(v=>v*X),c,cp));
+if(al>=1)all(1);else if(al>0){gl.colorMask(false,false,false,false);all(1);gl.colorMask(true,true,true,true);gl.depthFunc(gl.EQUAL);gl.enable(gl.BLEND);all(al)}
+if(APP&&box.some((v,i)=>v!=i%2)){gl.depthFunc(gl.LEQUAL);gl.disable(gl.BLEND);const b=box.map((v,i)=>{const k=i>>1;return scene.mlo[k]+(scene.mhi[k]-scene.mlo[k])*v}),V=[];
+for(let k=0;k<3;k++)for(const p of[0,1])for(const q of[0,1])for(const s of[0,1]){const w=[0,0,0];w[k]=b[k*2+s];const u=(k+1)%3,t=(k+2)%3;w[u]=b[u*2+p];w[t]=b[t*2+q];V.push(...w)}
+if(!lines){lines={a:gl.createVertexArray(),b:gl.createBuffer()};gl.bindVertexArray(lines.a);gl.bindBuffer(gl.ARRAY_BUFFER,lines.b);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0)}
+gl.bindVertexArray(lines.a);gl.bindBuffer(gl.ARRAY_BUFFER,lines.b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(V),gl.DYNAMIC_DRAW);gl.uniform3f(U.lo,0,0,0);gl.uniform1f(U.s,1);gl.uniform3f(U.off,0,0,0);gl.uniform4f(U.clip,0,0,0,1e9);gl.uniform4f(U.col,.12,.45,.95,3);gl.disable(gl.DEPTH_TEST);gl.drawArrays(gl.LINES,0,24);gl.enable(gl.DEPTH_TEST)}}
+for(const i of['alpha','explode','cut','cutaxis','s0','s1','s2','hot'])$(i).addEventListener('input',draw);addEventListener('resize',draw);
+const band=$('band');let start=null;
+function toWorld(cx,cy){const r=cv.getBoundingClientRect(),{x,y}=basis(),q=1/Math.tan(.35),a=r.width/r.height,A=a<1?q:q/a,B=a<1?q*a:q,X=((cx-r.left)/r.width*2-1)*cam.d/A,Y=(1-(cy-r.top)/r.height*2)*cam.d/B;return cam.t.map((v,i)=>v+x[i]*X+y[i]*Y)}
+function pick(v){sel=v;document.querySelectorAll('.seg button').forEach(b=>b.classList.toggle('on',+b.dataset.v===v));cv.style.cursor=v===null?'grab':'crosshair';if(v!==null){cam.el=v==2?1.5707:0;cam.az=v==0?0:-Math.PI/2}else{cam.el=.5;cam.az=-.9}draw()}
+function info(){if(!scene)return;const S=[0,1,2].map(k=>scene.mhi[k]-scene.mlo[k]);$('boxinfo').textContent=box.every((v,i)=>v==i%2)?'包裹整个模型。点上面的视图，再在画面上拖出矩形。':['X','Y','Z'].map((n,k)=>`${n} ${(box[k*2]*S[k]).toFixed(0)}–${(box[k*2+1]*S[k]).toFixed(0)}`).join('，')+' mm'}
+document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{if(scene)pick(sel===+b.dataset.v?null:+b.dataset.v)});$('boxall').onclick=()=>{box=[0,1,0,1,0,1];pick(null);info()};
+function bandAt(e){const r=cv.getBoundingClientRect(),[a,b]=start;Object.assign(band.style,{left:Math.min(a,e.clientX)-r.left+'px',top:Math.min(b,e.clientY)-r.top+'px',width:Math.abs(e.clientX-a)+'px',height:Math.abs(e.clientY-b)+'px'})}
+const ptr=new Map();cv.onpointerdown=e=>{if(sel!==null&&e.button==0){cv.setPointerCapture(e.pointerId);start=[e.clientX,e.clientY];bandAt(e);band.hidden=false;return}cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY])};cv.onpointercancel=e=>{ptr.delete(e.pointerId);start=null;band.hidden=true};cv.onpointerup=e=>{ptr.delete(e.pointerId);if(!start)return;const s=start;start=null;band.hidden=true;if(Math.abs(e.clientX-s[0])<8||Math.abs(e.clientY-s[1])<8)return;
+const a=toWorld(...s),b=toWorld(e.clientX,e.clientY),n=[...box];for(let k=0;k<3;k++)if(k!=sel){const L=scene.mlo[k],S=scene.mhi[k]-L,f=v=>Math.min(1,Math.max(0,(v-L)/S)),p=f(Math.min(a[k],b[k])),q=f(Math.max(a[k],b[k]));if(q-p<.01){$('msg').className='bad';$('msg').textContent='框没有选中模型，请重新拖';return}n[k*2]=p;n[k*2+1]=q}
+box=n;info();draw()};
+cv.onpointermove=e=>{if(start){bandAt(e);return}const o=ptr.get(e.pointerId);if(!o)return;const dx=e.clientX-o[0],dy=e.clientY-o[1];if(ptr.size==2){const h=[...ptr].find(v=>v[0]!=e.pointerId)[1],D=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);cam.d*=D(o,h)/Math.max(D([e.clientX,e.clientY],h),1)}
+else if(e.buttons&2||e.shiftKey){const{x,y}=basis(),s=cam.d*.73/cv.clientHeight;cam.t=cam.t.map((v,i)=>v-x[i]*dx*s+y[i]*dy*s)}else{cam.az-=dx*.008;cam.el=Math.max(-1.5,Math.min(1.5,cam.el+dy*.008))}ptr.set(e.pointerId,[e.clientX,e.clientY]);draw()};
+cv.oncontextmenu=e=>e.preventDefault();cv.addEventListener('wheel',e=>{e.preventDefault();cam.d=Math.max(cam.r*.3,Math.min(cam.r*12,cam.d*Math.exp(e.deltaY*.001)));draw()},{passive:false});
+if(APP){$('form').hidden=false;for(const[k,v]of Object.entries(APP)){const e=$(k);if(e.type=='checkbox')e.checked=v;else e.value=v}
+const st=$('stage');st.ondragover=e=>{e.preventDefault();st.classList.add('drop')};st.ondragleave=()=>st.classList.remove('drop');st.ondrop=e=>{e.preventDefault();st.classList.remove('drop');if(e.dataTransfer.files.length){$('file').files=e.dataTransfer.files;preview()}};
+async function send(url,wait){const f=$('file').files[0],M=$('msg');M.className='';if(!f){M.className='bad';M.textContent='请先选择模型文件';return}
+const q={name:f.name,box};for(const k of Object.keys(APP))q[k]=$(k).type=='checkbox'?$(k).checked:$(k).value;$('go').disabled=true;M.textContent=wait;
+try{const r=await fetch(url,{method:'POST',headers:{'X-Options':encodeURIComponent(JSON.stringify(q))},body:f}),j=await r.json();if(j.error){M.className='bad';M.textContent=j.error}else{M.textContent=j.log;return j}}
+catch(x){M.className='bad';M.textContent='连接不上本地程序，请确认 app.py 还在运行。('+x.message+')'}finally{$('go').disabled=false}}
+async function preview(){box=[0,1,0,1,0,1];const j=await send('/preview','正在读取模型…');if(j){pick(null);show(j.data);info();$('dl').hidden=true}}
+$('file').onchange=preview;for(const k of['main_body_only','real_size','ldraw_library'])$(k).onchange=()=>{if($('file').files[0])preview()};
+$('form').onsubmit=async e=>{e.preventDefault();const j=await send('/generate','正在计算，大型套装可能要一两分钟…');if(j){pick(null);show(j.data,true);info();$('dl').href=j.zip;$('dl').hidden=false}}}
+if(DATA&&gl)show(DATA);
+</script></body></html>

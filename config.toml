@@ -3,7 +3,7 @@
 
 [model]
 set  = "889-1"           # 套装编号：在 models_dir 里找文件名以它开头的模型
-file = ""                # 或者直接写模型路径（.mpd .ldr .fbx .glb .stl .obj 等），填了就忽略 set
+file = ""                # 或者直接写模型路径（.mpd .ldr .io .fbx .glb .stl .obj 等），填了就忽略 set
 models_dir = "models"
 ldraw_library = ""       # LDraw 零件库目录或 complete.zip，例如 "C:/LDraw"
                          # 模型文件自带全部零件时可以留空
@@ -36,6 +36,18 @@ clearance = 2.5          # 壳与积木的最小间隙（要贴海绵就加上�
 resolution = 0.8         # 计算网格，越小越精细也越慢
 open_axis = "z"          # 开合方向：z 上下开，x / y 左右或前后开
 open_at = "auto"         # 分型面位置："auto" 或 0~1 之间的比例
+
+[lighten]
+pattern = "voronoi"      # "voronoi" 自适应镂空，"none" 实心壳
+cell_size = 16.0         # 孔的中心距，越大越轻也越软；突出件附近自动缩小
+strut = 2.8              # 孔之间筋的宽度
+reinforce = true         # 自动识别细长突出件（天线、炮管等），周围不开孔并加厚
+extra_wall = 1.2         # 加固区额外壁厚
+fragile_thickness = 8.0  # 比这个细的才算突出件（一个凸点宽 = 8 mm）
+fragile_reach = 6.0      # 至少伸出主体这么远
+
+[wrap]
+box = [0, 1, 0, 1, 0, 1] # 只包一部分：x起,x止,y起,y止,z起,z止，占模型尺寸的比例
 
 [joint]                  # 块与块之间用法兰边连接，孔可以穿 M3 螺丝或扎带
 flange_width = 10.0

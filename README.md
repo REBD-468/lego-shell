@@ -7,7 +7,17 @@ pip install -r requirements.txt
 python lego_shell.py
 ```
 
-默认用自带的示例 889-1 雷达车。结果在 `output/`：每块一个 STL，`preview.glb` 是爆炸图。
+更方便的是图形界面，会自动打开浏览器，数据只在本机处理：
+
+```
+python app.py
+```
+
+导入模型、改参数、点“生成保护壳”，就能看到壳包在积木上的效果：调透明度、拆开、剖切，
+左键旋转，右键平移，滚轮缩放。满意后下载全部 STL。
+
+命令行默认用自带的示例 889-1 雷达车。结果在 `output/`：每块一个 STL，`preview.html` 用浏览器打开就能看包裹效果，
+`preview.glb` 是可导入其它软件的爆炸图。
 
 ## 常用命令
 
@@ -21,10 +31,21 @@ python lego_shell.py --set 7140-1 --dry-run             # 只看方案，不生�
 
 长期不变的设置写在 `config.toml`，每一项都有注释。
 
+## 镂空、加固与包裹范围
+
+- **镂空**：壳面做随风险变化的质心 Voronoi 剖分，平整处孔大，靠近突出件处孔小，折角和法兰处不开孔。
+  `--pattern none` 可关掉。
+- **加固**：比一个凸点（8 mm）细、伸出主体 6 mm 以上的零件会被识别为突出件，周围不开孔并加厚。
+  在预览里勾选“标红识别出的突出件”可以核对。
+- **只包一部分**：在界面里点俯视 / 正视 / 侧视，再拖出矩形；命令行用
+  `--box 0,0.5,0,1,0,1`（x起,x止,y起,y止,z起,z止，占模型尺寸的比例）。切开处是带加强边的敞口。
+- 参数都在 `config.toml` 的 `[lighten]` 和 `[wrap]`。过窄的筋会自动加宽，折角处局部仍可能比设定值窄；**没有做过受力仿真**。
+
 ## 添加一个型号
 
 1. 到 https://library.ldraw.org/omr/sets 找到套装并下载，放进 `models/`，文件名以套装编号开头。
-   没有收录就在 BrickLink Studio 里搭好，导出为 LDraw。
+   没有收录就在 BrickLink Studio 里搭好，直接用 `.io` 文件。
+   旧版 Studio 的 `.io` 有加密，读不了时改用 Export as LDraw 导出。
 2. 下载 LDraw 零件库 `complete.zip`，把路径填进 `config.toml` 的 `ldraw_library`，不用解压。
    只需要做一次。
 3. 运行上面的命令。

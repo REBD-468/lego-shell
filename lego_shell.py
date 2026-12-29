@@ -4,6 +4,8 @@
 用法: python lego_shell.py [--set 7140-1] [--printer 256|220x220x250] [--pieces auto|8|2x1x1x1]
 """
 import argparse
+import base64
+import json
 import math
 import re
 import sys
@@ -15,8 +17,12 @@ import numpy as np
 import trimesh
 from manifold3d import JoinType, Manifold, Mesh, OpType
 from scipy.ndimage import grey_dilation, label
+from scipy.spatial import cKDTree
+
+import lighten
 
 LDU = 0.4        # 1 LDraw 单位 = 0.4 mm
+VIEW_TRIS = 600_000   # 预览里积木的三角形上限，超过时省略最小的面
 OUT = -30.0      # 高度图中“此处没有东西”的高度，必须低于 -法兰宽度
 AXES = {"z": (0, 1, 2), "x": (1, 2, 0), "y": (2, 0, 1)}
 
@@ -57,7 +63,7 @@ class LDraw:
 
     def _load_model(self, path):
         current, blocks, order = "", {"": []}, []
-        for line in path.read_text("utf-8", errors="replace").splitlines():
+        for line in read_ldraw_text(path).splitlines():
             m = re.match(r"\s*0\s+FILE\s+(.+)", line)
             if m:
                 current = self._key(m[1])
@@ -139,6 +145,102 @@ class LDraw:
         return np.stack([p[:, 0], p[:, 2], -p[:, 1]], 1)   # LDraw 的 -Y 朝上
 
 
+    # 以下只用于预览：带颜色的三角形
+
+    def _palette(self):
+        lines = list(self.files.get("", []))
+        for d in self.dirs:
+            for p in (d / "LDConfig.ldr", d.parent / "LDConfig.ldr"):
+                if p.is_file():
+                    lines += p.read_text("utf-8", errors="replace").splitlines()
+        if self.zip and "ldconfig.ldr" in self.zip_names:
+            lines += self.zip.read(self.zip_names["ldconfig.ldr"]).decode("utf-8", "replace").splitlines()
+        out = dict(BASIC_COLOURS)
+        for line in lines:
+            m = re.search(r"!COLOUR\s.*?CODE\s+(\d+)\s+VALUE\s+#([0-9A-Fa-f]{6})", line)
+            if m:
+                out[int(m[1])] = int(m[2], 16)
+        return out
+
+    def _coloured(self, key, cache, cap):
+        """返回 (三角形, 颜色号)，16 表示沿用上一级颜色。"""
+        if key in cache:
+            return cache[key]
+        cache[key] = (np.zeros((0, 3, 3), np.float32), np.zeros(0, int))
+        T, C = [], []
+        for line in self._lines(key):
+            t = line.split(None, 14)
+            if not t or t[0] not in ("1", "3", "4"):
+                continue
+            code = int(t[1], 0)
+            if t[0] == "1" and len(t) == 15:
+                v = np.array(t[2:14], np.float32)
+                child = self._key(t[14])
+                a, c = self._coloured(child, cache, cap)
+                if child.endswith(".dat") and not key.endswith(".dat"):
+                    a, c = biggest(a, cap, c)
+                T.append(a @ v[3:].reshape(3, 3).T + v[:3])
+                C.append(np.where(c == 16, code, c))
+            elif t[0] == "3" and len(t) >= 11:
+                T.append(np.array(t[2:11], np.float32).reshape(1, 3, 3))
+                C.append(np.array([code]))
+            elif t[0] == "4" and len(t) >= 14:
+                q = np.array(t[2:14], np.float32).reshape(4, 3)
+                T.append(q[[[0, 1, 2], [0, 2, 3]]])
+                C.append(np.array([code, code]))
+        if T:
+            cache[key] = (np.concatenate(T), np.concatenate(C))
+        return cache[key]
+
+    def _count_parts(self, key, seen):
+        if key.endswith(".dat"):
+            return 1
+        if key not in seen:
+            seen[key] = 0
+            seen[key] = sum(self._count_parts(self._key(t[14]), seen) for t in
+                            (l.split(None, 14) for l in self._lines(key)) if len(t) == 15 and t[0] == "1")
+        return seen[key]
+
+    def view_tris(self):
+        cap = max(150, VIEW_TRIS // max(1, self._count_parts(self.main, {})))
+        t, c = self._coloured(self.main, {}, cap)
+        pal = self._palette()
+        u = np.unique(c)
+        rgb = np.array([k & 0xFFFFFF if k >= 0x2000000 else pal.get(int(k), 0x9BA19D)
+                        for k in u], int)
+        t = t * LDU
+        return np.stack([t[..., 0], t[..., 2], -t[..., 1]], -1), rgb[np.searchsorted(u, c)]
+
+
+# 找不到 LDConfig.ldr 时用的近似颜色
+BASIC_COLOURS = {0: 0x1B2A34, 1: 0x1E5AA8, 2: 0x00852B, 4: 0xB40000, 7: 0x8A928D, 8: 0x545955,
+                 14: 0xFAC80A, 15: 0xF4F4F4, 19: 0xD7BA8C, 70: 0x5F3109, 71: 0x969696, 72: 0x646464}
+
+
+def biggest(tris, limit, *extra):
+    if len(tris) > limit:
+        area = np.linalg.norm(np.cross(tris[:, 1] - tris[:, 0], tris[:, 2] - tris[:, 0]), axis=1)
+        keep = np.sort(np.argpartition(-area, limit)[:limit])
+        tris, extra = tris[keep], [e[keep] for e in extra]
+    return (tris, *extra)
+
+
+def read_ldraw_text(path):
+    if path.suffix.lower() != ".io":
+        return path.read_text("utf-8", errors="replace")
+    try:                                                   # Studio 的 .io 是一个 zip
+        with zipfile.ZipFile(path) as z:
+            names = {n.lower(): n for n in z.namelist()}
+            for n in ("model.ldr", "model2.ldr", "modelv2.ldr"):
+                if n in names:
+                    return z.read(names[n]).decode("utf-8-sig", "replace")
+    except zipfile.BadZipFile:
+        raise UserError(f"{path.name} 不是有效的 Studio 文件")
+    except RuntimeError:                                   # 旧版 Studio 会加密
+        raise UserError(f"{path.name} 是加密的旧版 Studio 文件，请在 Studio 里用“Export as LDraw”导出后再导入。")
+    raise UserError(f"{path.name} 里没有找到模型数据")
+
+
 def sample(tris, step):
     """在三角形上撒点，间距不超过 step，并去掉重复点。"""
     if len(tris) == 0:
@@ -165,7 +267,7 @@ def sample(tris, step):
     return p[first].astype(np.float32)
 
 
-def keep_main_body(pts, only_main):
+def keep_main_body(pts, view, only_main):
     """找出和主体不相连的东西（旁边的人仔、铭牌），按需去掉。"""
     cell = 2.0
     ij = np.floor((pts[:, :2] - pts[:, :2].min(0)) / cell).astype(int)
@@ -173,13 +275,19 @@ def keep_main_body(pts, only_main):
     occ[ij[:, 0], ij[:, 1]] = True
     lab, n = label(occ, np.ones((3, 3)))
     if n == 1:
-        return pts
+        return pts, view
     if not only_main:
         print(f"提示    俯视有 {n} 个互不相连的部分；只想包最大的那个，可设 main_body_only = true")
-        return pts
+        return pts, view
     ids = lab[ij[:, 0], ij[:, 1]]
     print(f"        已忽略 {n - 1} 个与主体不相连的部分")
-    return pts[ids == np.bincount(lab.ravel())[1:].argmax() + 1]
+    main = np.bincount(lab.ravel())[1:].argmax() + 1
+    tris, rgb = view
+    t = np.floor((tris.mean(1)[:, :2] - pts[:, :2].min(0)) / cell).astype(int)
+    t = t.clip(0, np.array(lab.shape) - 1)
+    # 大三角形的中心可能落在采样点之间，只去掉明确属于其它部分的
+    near = np.isin(lab[t[:, 0], t[:, 1]], (0, main))
+    return pts[ids == main], (tris[near], rgb[near])
 
 
 def find_model(cfg):
@@ -193,7 +301,7 @@ def find_model(cfg):
     if not num:
         raise UserError("config.toml 里的 model.set 和 model.file 至少要填一个")
     # 编号后面不能紧跟数字，否则 714 会误中 7140
-    pat = re.compile(re.escape(num) + r"(?!\d).*\.(mpd|ldr|stl|obj|ply|3mf|fbx|glb|gltf)$", re.I)
+    pat = re.compile(re.escape(num) + r"(?!\d).*\.(mpd|ldr|io|stl|obj|ply|3mf|fbx|glb|gltf)$", re.I)
     hits = sorted(p for p in folder.glob("*") if pat.match(p.name))
     if not hits:
         raise UserError(f"{folder}/ 里没有套装 {num} 的模型。\n"
@@ -264,10 +372,12 @@ def load_fbx(path):
 
 def load_points(path, cfg, step):
     if path.suffix.lower() in MESH_TYPES:
-        return sample(load_mesh(path, cfg["model"]), step)
-    if path.suffix.lower() not in (".mpd", ".ldr", ".dat"):
+        tris = load_mesh(path, cfg["model"])
+        shown, = biggest(tris, VIEW_TRIS)
+        return sample(tris, step), (shown, np.full(len(shown), 0xC9B27C))
+    if path.suffix.lower() not in (".mpd", ".ldr", ".dat", ".io"):
         raise UserError(f"不支持 {path.suffix or path.name} 文件。Unity 的 prefab / 场景请先导出成 FBX，"
-                        f"Studio 的 .io 请先导出成 LDraw。")
+                        f"其它格式请先导出成 LDraw、FBX 或 STL。")
     ld = LDraw(path, cfg["model"]["ldraw_library"], step)
     pts = ld.points()
     if ld.missing:
@@ -277,7 +387,7 @@ def load_points(path, cfg, step):
                         f"并在 config.toml 的 ldraw_library 里填它的路径。")
     if len(pts) == 0:
         raise UserError("模型里没有任何几何体")
-    return pts
+    return pts, ld.view_tris()
 
 
 # ---------------------------------------------------------------- 几何
@@ -345,6 +455,16 @@ class Half:
         return float((np.abs(np.diff(H, axis=0)).sum() + np.abs(np.diff(H, axis=1)).sum()) * r * 0.8
                      + (H > 0).sum() * r * r)
 
+    def add_cover(self, mask, wall):
+        """对面那半有积木、这半没有的地方，补一层与壁厚相同的盖板。"""
+        self.outer_map = np.where(mask, np.maximum(self.outer_map, wall), self.outer_map)
+        self.height = float(self.outer_map.max())
+
+    def thick(self, wall):
+        cells = max(1, math.ceil(wall / self.grid.res - 1e-6))
+        H = self.grid.dilate(np.where(self.inner_map < 0, -1e6, self.inner_map), cells, wall)
+        return self.grid.solid(H, OUT - 10)
+
     def build(self):
         self.inner = self.grid.solid(self.inner_map, OUT - 20)
         self.outer = self.grid.solid(self.outer_map, OUT - 10)
@@ -372,11 +492,11 @@ def fits(size, bed):
     return c <= z + 1e-6 and (a <= x + 1e-6 and b <= y + 1e-6 or a <= y + 1e-6 and b <= x + 1e-6)
 
 
-def plan(spec, size, hu, hl, rib, bed):
+def plan(spec, size, hu, hl, rib, bed, umax=np.inf, lmax=np.inf):
     """返回 (nx, ny, 上壳层数, 下壳层数)。size 为含法兰的平面尺寸。"""
     def piece(nx, ny, nu, nl):
         extra = rib if nx * ny > 1 else 0      # 竖向拼缝的法兰会高出壳顶
-        return size[0] / nx, size[1] / ny, max((hu + extra) / nu, (hl + extra) / nl)
+        return size[0] / nx, size[1] / ny, max(min(hu + extra, umax) / nu, min(hl + extra, lmax) / nl)
 
     spec = str(spec).strip().lower()
     if "x" in spec:
@@ -453,39 +573,55 @@ def axis_matrix(axis):
     return m
 
 
-def make_shell(halves, grid_n, cfg):
-    j = cfg["joint"]
+def make_shell(halves, grid_n, cfg, limits, fragile, z):
+    """limits: 局部坐标里 (x, y, z) 的包裹范围，无限制时为 ±inf。"""
+    j, L = cfg["joint"], cfg["lighten"]
     fw, ft, hr = j["flange_width"], j["flange_thickness"], j["hole_diameter"] / 2
+    wall, extra = cfg["shell"]["wall"], L["extra_wall"] if L["reinforce"] else 0
     nx, ny, nu, nl = grid_n
     for h in halves:
         h.build()
     face = halves[0].outer.slice(0.01) + halves[1].outer.slice(0.01)
     plate = face.offset(fw, JoinType.Round)
-    x0, y0, x1, y1 = plate.bounds()
-    cuts = [np.linspace(x0, x1, nx + 1)[1:-1], np.linspace(y0, y1, ny + 1)[1:-1]]
+    ring = plate - face.offset(-2.0, JoinType.Round)
+    b = plate.bounds()
+    span = [(max(b[k], limits[k][0]), min(b[k + 2], limits[k][1])) for k in (0, 1)]
+    cuts = [np.linspace(*span[0], nx + 1)[1:-1], np.linspace(*span[1], ny + 1)[1:-1]]
     keep = ft + hr + 3.5                                  # 孔到其它拼缝的最小距离
-
-    def near(v, planes):
-        return any(abs(v - p) < keep for p in planes)
 
     def drill(points, lo, hi):
         rods = [Manifold.cylinder(hi - lo, hr, hr, 24).translate((p[0], p[1], lo))
                 for p in points]
         return Manifold.batch_boolean(rods, OpType.Add) if rods else Manifold()
 
-    face_holes = hole_points(face, fw / 2, j["hole_spacing"],
-                             lambda p: near(p[0], cuts[0]) or near(p[1], cuts[1]))
-    result = []
-    for half, layers, name in zip(halves, (nu, nl), ("upper", "lower")):
-        top = half.height + (fw if nx * ny > 1 else 0)
+    result, count = [], 0
+    for half, layers, name, sign in zip(halves, (nu, nl), ("upper", "lower"), (1, -1)):
+        zl = limits[2] if sign > 0 else (-limits[2][1], -limits[2][0])
+        lim = [limits[0], limits[1], (-np.inf, zl[1])]
+        top = min(half.height + extra + (fw if nx * ny > 1 else 0), zl[1])
         zc = np.linspace(0, top, layers + 1)[1:-1]
-        body = half.outer + plate.extrude(ft)
-        holes = drill(face_holes, -1, ft + 1)
         all_cuts = [cuts[0], cuts[1], zc]
+
+        def near(ax, v):
+            return v < lim[ax][0] + keep or v > lim[ax][1] - keep or \
+                any(abs(v - p) < keep for p in all_cuts[ax])
+
+        # 分型面两侧的孔必须一致，所以只按 x、y 判断
+        holes = drill(hole_points(face, fw / 2, j["hole_spacing"],
+                                  lambda p: near(0, p[0]) or near(1, p[1])), -1, ft + 1)
+        body, solid = half.outer, half.outer
+        tips, groups = fragile.local(z, sign) if fragile else (np.zeros((0, 3)), [])
+        reach = cfg["shell"]["clearance"] + wall + 3.0
+        if groups and extra > 0:
+            body = solid = half.outer + (half.thick(wall + extra) ^ lighten.zones(groups, reach + extra))
+        if L["pattern"] == "voronoi":
+            perf, k = lighten.perforate(half.outer, lim, tips, cfg, reach + extra + L["strut"])
+            body, count = body - perf, count + k
+        body += ring.extrude(ft)
         for ax in range(3):
             M = axis_matrix(ax)
             inv = np.hstack([M[:, :3].T, np.zeros((3, 1))])
-            turned = half.outer.transform(inv)
+            turned = solid.transform(inv)
             u, v = (ax + 1) % 3, (ax + 2) % 3
             for c in all_cuts[ax]:
                 sec = turned.slice(float(c))
@@ -494,20 +630,33 @@ def make_shell(halves, grid_n, cfg):
 
                 def blocked(p, u=u, v=v):
                     q = {u: p[0], v: p[1]}
-                    if any(near(q[a], all_cuts[a]) for a in q):
-                        return True
-                    return 2 in q and q[2] < keep
+                    return any(near(a, q[a]) for a in q) or 2 in q and q[2] < keep
                 pts = hole_points(sec, fw / 2, j["hole_spacing"], blocked)
                 body += sec.offset(fw, JoinType.Round).extrude(2 * ft) \
                     .translate((0, 0, float(c) - ft)).transform(M)
                 holes += drill(pts, c - ft - 0.5, c + ft + 0.5).transform(M)
-        shell = (body - half.inner - holes).trim_by_plane((0, 0, 1), 0).simplify(0.03)
+            for side, c in enumerate(lim[ax]):            # 框选切开的口子加一圈加强边
+                if np.isfinite(c):
+                    sec = turned.slice(float(c) + (0.01 if side == 0 else -0.01))
+                    if not sec.is_empty():
+                        body += sec.offset(fw / 2, JoinType.Round).extrude(ft) \
+                            .translate((0, 0, float(c) - (ft if side else 0))).transform(M)
+        shell = (body - half.inner - holes).trim_by_plane((0, 0, 1), 0)
+        for ax, (a, b) in enumerate(lim):
+            n = [float(ax == k) for k in range(3)]
+            if np.isfinite(a):
+                shell = shell.trim_by_plane(n, float(a))
+            if np.isfinite(b):
+                shell = shell.trim_by_plane([-k for k in n], -float(b))
+        shell = shell.simplify(0.03)
         for ix, sx in enumerate(slabs(shell, 0, cuts[0])):
             for iy, sy in enumerate(slabs(sx, 1, cuts[1])):
                 for iz, p in enumerate(slabs(sy, 2, zc)):
-                    if p.volume() > 50:                    # 小于 0.05 cm3 的碎屑丢掉
-                        result.append((f"{name}_x{ix + 1}y{iy + 1}z{iz + 1}", half, p))
-    return result
+                    bits = [q for q in p.decompose() if q.volume() > 50]   # 丢掉碎屑
+                    if bits:
+                        result.append((f"{name}_x{ix + 1}y{iy + 1}z{iz + 1}", half,
+                                       Manifold.batch_boolean(bits, OpType.Add)))
+    return result, count
 
 
 def slabs(m, axis, cuts):
@@ -543,7 +692,78 @@ def check_clearance(pts, halves):
     return worst
 
 
-def run(cfg, dry=False):
+PIECE_COLOURS = [(90, 150, 210), (240, 170, 80), (120, 190, 130), (210, 110, 110), (160, 130, 200), (120, 120, 120)]
+
+
+def view_data(title, view, shells=(), axes=(0, 1, 2), z=0, grams=0, gap=0, fragile=None):
+    """整理成网页预览用的数据：坐标量化到 16 位，还原成原来的朝向。"""
+    back = np.argsort(axes)
+    tris, rgb = view
+    hot = fragile.contains(tris.mean(1)[:, axes]) if fragile else np.zeros(len(tris), bool)
+    model = [(t, int(c), h) for h in (False, True) for c in np.unique(rgb)
+             if len(t := tris[(rgb == c) & (hot == h)].reshape(-1, 3))]
+    zero = np.array([0, 0, z])
+    every = [(m.vertices + zero)[:, back] for *_, m, _, _ in shells]
+    lo = np.min([v.min(0) for v in every] + [v.min(0) for v, *_ in model], axis=0)
+    hi = np.max([v.max(0) for v in every] + [v.max(0) for v, *_ in model], axis=0)
+    step = float((hi - lo).max() / 65000)
+
+    def pack(v, idx=None):
+        q = np.round((v - lo) / step).astype(np.uint16)
+        if idx is None:
+            q, idx = np.unique(q, axis=0, return_inverse=True)
+            idx = idx.reshape(-1, 3)
+            idx = idx[(idx[:, 0] != idx[:, 1]) & (idx[:, 1] != idx[:, 2]) & (idx[:, 0] != idx[:, 2])]
+        q = np.hstack([q, np.zeros((len(q), 1), np.uint16)]).astype("<u2")
+        return dict(pos=base64.b64encode(q.tobytes()).decode(),
+                    idx=base64.b64encode(np.asarray(idx).astype("<u4").tobytes()).decode())
+
+    parts = []
+    for k, ((name, side, mesh, g, off), v) in enumerate(zip(shells, every)):
+        parts.append(dict(name=name, side=side, color=PIECE_COLOURS[k % 6], grams=round(g),
+                          size=[round(e) for e in mesh.extents], offset=[float(o) for o in off[back]],
+                          **pack(v, mesh.faces)))
+    r = [v.tolist() for v in (lo, hi)]
+    flat = tris.reshape(-1, 3)
+    return dict(title=title, grams=round(grams), gap=round(gap, 1), qlo=r[0], qs=step, lo=r[0], hi=r[1], parts=parts,
+                mlo=flat.min(0).tolist(), mhi=flat.max(0).tolist(),
+                model=[dict(color=[c >> 16, c >> 8 & 255, c & 255], hot=h, **pack(v)) for v, c, h in model])
+
+
+def viewer_page(data=None, app=None):
+    page = (Path(__file__).parent / "viewer.html").read_text("utf-8")
+    for tag, value in (("APP", app), ("DATA", data)):
+        text = json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
+        page = page.replace(f"/*{tag}*/null/*END*/", text, 1)
+    return page
+
+
+def min_gap(pts, shells):
+    """积木到壳的实际最小距离（抽样）。"""
+    surface = np.concatenate([trimesh.sample.sample_surface(m, 40000, seed=0)[0] for *_, m, _, _ in shells])
+    some = pts[np.random.default_rng(0).permutation(len(pts))[:150000]]
+    return float(cKDTree(surface).query(some, distance_upper_bound=50)[0].min())
+
+
+def load(cfg):
+    """读取模型，返回 (路径, 采样点, 预览三角形)。"""
+    path = find_model(cfg)
+    print(f"模型    {path.name}")
+    pts, view = load_points(path, cfg, cfg["shell"]["resolution"] / 2)
+    return (path, *keep_main_body(pts, view, cfg["model"]["main_body_only"]))
+
+
+def wrap_range(cfg, pts):
+    """[wrap] box 的比例换算成毫米；0 和 1 表示那一侧不限制。"""
+    box = [float(v) for v in cfg["wrap"]["box"]]
+    if len(box) != 6 or not all(0 <= a < b <= 1 for a, b in zip(box[::2], box[1::2])):
+        raise UserError("包裹范围要写成 6 个 0~1 的数：x起,x止,y起,y止,z起,z止，且起小于止")
+    lo, size = pts.min(0), np.ptp(pts, axis=0)
+    return np.array([[lo[k] + a * size[k] if a > 0 else -np.inf, lo[k] + b * size[k] if b < 1 else np.inf]
+                     for k, (a, b) in enumerate(zip(box[::2], box[1::2]))])
+
+
+def run(cfg, dry=False, loaded=None):
     s, j = cfg["shell"], cfg["joint"]
     if s["open_axis"] not in AXES:
         raise UserError("shell.open_axis 只能是 x、y 或 z")
@@ -566,21 +786,53 @@ def run(cfg, dry=False):
     if min(usable) <= 0:
         raise UserError("成型尺寸减去 margin 后没有剩余空间")
 
-    path = find_model(cfg)
+    L = cfg["lighten"]
+    if L["pattern"] not in ("voronoi", "none"):
+        raise UserError("lighten.pattern 只能是 voronoi 或 none")
+    if L["pattern"] == "voronoi" and not (L["strut"] >= 0.8 and L["strut"] + 5 <= L["cell_size"] <= 40):
+        raise UserError("筋宽至少 0.8 mm，孔距至少比筋宽大 5 mm 且不超过 40 mm")
+    if not 0 <= L["extra_wall"] <= 5:
+        raise UserError("加固区额外壁厚要在 0 到 5 mm 之间")
+
+    path, pts, view = loaded or load(cfg)
     res = s["resolution"]
-    print(f"模型    {path.name}")
-    pts = keep_main_body(load_points(path, cfg, res / 2), cfg["model"]["main_body_only"])
-    pts = pts[:, AXES[s["open_axis"]]]
+    limits = wrap_range(cfg, pts)
+    axes = AXES[s["open_axis"]]
+    pts, limits = pts[:, axes], limits[list(axes)]
     size = np.ptp(pts, axis=0)
     print(f"        {size[0]:.0f} x {size[1]:.0f} x {size[2]:.0f} mm（第三个数是开合方向）")
 
     pad = s["clearance"] + s["wall"] + 6 * res
+    # 框选范围以外的积木只留一圈；开合方向不能裁，否则壳会被外面的积木卡住
+    ok = np.ones(len(pts), bool)
+    for k in (0, 1):
+        ok &= (pts[:, k] > limits[k][0] - pad - 10) & (pts[:, k] < limits[k][1] + pad + 10)
+    core = ok.copy()
+    for k in range(3):
+        core &= (pts[:, k] >= limits[k][0]) & (pts[:, k] <= limits[k][1])
+    if core.sum() < 100:
+        raise UserError("选中的范围里几乎没有积木")
+    zr = pts[core, 2].min(), pts[core, 2].max()
+    pts = pts[ok]
+    boxed = np.isfinite(limits).any()
+    if boxed:
+        print("范围    只包裹选中的部分，切开处留敞口")
     grid = Grid(pts, res, pad)
-    z, frac, up, low = choose_plane(grid, pts[:, 2].min(), pts[:, 2].max(), cfg)
+    z, frac, up, low = choose_plane(grid, *zr, cfg)
     halves = (up, low)
-    on = np.argwhere((up.outer_map >= 0) | (low.outer_map >= 0))
-    foot = (np.ptp(on, axis=0) + 2) * res + 2 * j["flange_width"]
-    g = plan(cfg["pieces"]["split"], foot, up.height, low.height, j["flange_width"], usable)
+    mask = (up.outer_map >= 0) | (low.outer_map >= 0)
+    for h in halves:
+        h.add_cover(mask, s["wall"])
+    limits = limits - np.array([[0], [0], [z]])
+    fragile = lighten.Fragile(pts, L["fragile_thickness"], L["fragile_reach"]) if L["reinforce"] else None
+    if fragile:
+        print(f"突出件  识别到 {len(fragile.groups)} 处")
+    on = np.argwhere(mask)
+    fw, extra = j["flange_width"], L["extra_wall"] if L["reinforce"] else 0
+    a = np.maximum(grid.lo + (on.min(0) - 1) * res - fw, limits[:2, 0])
+    b = np.minimum(grid.lo + (on.max(0) + 1) * res + fw, limits[:2, 1])
+    g = plan(cfg["pieces"]["split"], b - a, up.height + extra, low.height + extra, fw, usable,
+             limits[2, 1], -limits[2, 0])
     print(f"打印机  {bed[0]:g} x {bed[1]:g} x {bed[2]:g} mm")
     print(f"分型面  高度 {frac:.0%} 处")
     print(f"分块    X {g[0]} 份, Y {g[1]} 份, 上壳 {g[2]} 层, 下壳 {g[3]} 层"
@@ -591,14 +843,18 @@ def run(cfg, dry=False):
     margin = check_clearance(pts - np.array([0, 0, z]), halves)
     if margin < 0:
         raise RuntimeError("内部错误：内腔与积木相交")
-    parts = make_shell(halves, g, cfg)
+    parts, holes = make_shell(halves, g, cfg, limits, fragile, z)
+    if not parts:
+        raise UserError("选中的范围太小，生成不出壳")
     tag = re.sub(r"[^\w-]+", "_", path.name.split(".")[0])
     out = Path(cfg["output"]["dir"]) / tag
     out.mkdir(parents=True, exist_ok=True)
     for old in [*out.glob("upper_x*y*z*.stl"), *out.glob("lower_x*y*z*.stl")]:
         old.unlink()                                       # 换分块方式后不留旧文件
-    scene, total, pieces = trimesh.Scene(), 0.0, []
+    scene, total, pieces, shells = trimesh.Scene(), 0.0, [], []
     centre = np.r_[grid.lo + (grid.n - 1) * res / 2, 0]
+    if L["pattern"] == "voronoi":
+        print(f"镂空    {holes} 个孔")
     print()
     for k, (name, half, m) in enumerate(parts):
         mesh = to_trimesh(m)
@@ -616,12 +872,15 @@ def run(cfg, dry=False):
         flat.apply_translation(-np.r_[flat.bounds.mean(0)[:2], flat.bounds[0, 2]])
         flat.export(out / f"{name}.stl")
         shift = (mesh.bounds.mean(0) - centre) * 0.35
+        # 预览里的“拆开”：先沿开合方向让出整个高度，再向四周散开
+        away = np.r_[shift[:2] * 2, (up.height + low.height) * (0.7 if half is up else -0.7) + shift[2]]
+        shells.append([name, name[:5], mesh.copy(), 0.0, away])
         mesh.apply_translation(shift)
-        mesh.visual.face_colors = [[90, 150, 210, 255], [240, 170, 80, 255], [120, 190, 130, 255],
-                                   [210, 110, 110, 255], [160, 130, 200, 255], [120, 120, 120, 255]][k % 6]
+        mesh.visual.face_colors = [*PIECE_COLOURS[k % 6], 255]
         scene.add_geometry(mesh, node_name=name, geom_name=name)
         grams = flat.volume / 1000 * cfg["output"]["density"]
         total += grams
+        shells[-1][3] = grams
         pieces.append((name, flat))
         bodies = len([b for b in m.decompose() if b.volume() > 50])
         note = f"  （含 {bodies} 个分离的小件）" if bodies > 1 else ""
@@ -629,8 +888,11 @@ def run(cfg, dry=False):
     scene.apply_transform(trimesh.transformations.rotation_matrix(-math.pi / 2, (1, 0, 0)))
     scene.export(out / "preview.glb")
     print(f"\n共 {len(parts)} 个 STL，实心约 {total:.0f} g（不含支撑）")
-    print(f"已写入 {out}/，preview.glb 是爆炸图")
-    return dict(points=pts - np.array([0, 0, z]), halves=halves, parts=parts, pieces=pieces,
+    local = pts - np.array([0, 0, z])
+    data = view_data(tag, view, shells, axes, z, total, min_gap(local, shells), fragile)
+    (out / "preview.html").write_text(viewer_page(data), "utf-8")
+    print(f"已写入 {out}/，用浏览器打开 preview.html 看包裹效果")
+    return dict(view=data, points=pts - np.array([0, 0, z]), halves=halves, parts=parts, pieces=pieces,
                 usable=usable, grid=g, out=out, grams=total)
 
 
@@ -645,6 +907,8 @@ def main():
     a.add_argument("--real-size", type=float, help="实物最长边（毫米），FBX/GLB 等模型按它缩放")
     a.add_argument("--printer", help="打印机预设名，或 220x220x250")
     a.add_argument("--pieces", help="auto / 总块数 / XxYx上层x下层")
+    a.add_argument("--pattern", choices=["voronoi", "none"], help="镂空图案，none 为实心壳")
+    a.add_argument("--box", help="包裹范围，6 个 0~1 的比例，如 0,0.5,0,1,0,1 表示只包 X 方向前一半")
     a.add_argument("--dry-run", action="store_true", help="只看分块方案，不生成 STL")
     o = a.parse_args()
     try:
@@ -664,6 +928,13 @@ def main():
             cfg["printer"]["use"] = o.printer
         if o.pieces:
             cfg["pieces"]["split"] = o.pieces
+        if o.pattern:
+            cfg["lighten"]["pattern"] = o.pattern
+        if o.box:
+            try:
+                cfg["wrap"]["box"] = [float(v) for v in o.box.split(",")]
+            except ValueError:
+                raise UserError("--box 里只能写数字，用逗号隔开")
         run(cfg, o.dry_run)
     except UserError as e:
         sys.exit(f"错误：{e}")
