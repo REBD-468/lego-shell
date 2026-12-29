@@ -1,0 +1,5 @@
+numpy>=2.0
+scipy
+manifold3d>=3.0
+trimesh
+ufbx

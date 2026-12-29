@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+output/
+
+# LDraw 零件库体积大，各自下载
+complete.zip
+ldraw/

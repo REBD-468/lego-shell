@@ -1,0 +1,48 @@
+# lego-shell 配置。长度单位全部是毫米。
+# 命令行参数（--set / --printer / --pieces 等）会覆盖这里的值。
+
+[model]
+set  = "889-1"           # 套装编号：在 models_dir 里找文件名以它开头的模型
+file = ""                # 或者直接写模型路径（.mpd .ldr .fbx .glb .stl .obj 等），填了就忽略 set
+models_dir = "models"
+ldraw_library = ""       # LDraw 零件库目录或 complete.zip，例如 "C:/LDraw"
+                         # 模型文件自带全部零件时可以留空
+main_body_only = false   # true 时忽略旁边不相连的人仔、铭牌等，只包最大的主体
+
+# 下面三项只用于 fbx / glb / gltf / stl / obj / ply / 3mf
+real_size = 0            # 实物最长边（毫米）。Unity 模型的比例通常不准，建议填；0 表示不缩放
+mesh_scale = 1.0         # real_size 为 0 时的缩放倍数
+mesh_up = "auto"         # 哪个轴朝上：auto / y / z。放倒了就改这里
+
+[printer]
+use = "256"              # 选下面 [printers] 里的一个名字
+margin = 3.0             # 热床每边和顶部预留
+
+[printers]               # 名字随便起，数值是成型尺寸 [X, Y, Z]，以你的机器说明为准
+"180" = [180, 180, 180]
+"220" = [220, 220, 250]
+"256" = [256, 256, 256]
+"350" = [350, 350, 350]
+
+[pieces]
+# "auto"        自动用最少的块数
+# "8"           指定总块数，自动决定怎么切
+# "2x1x1x1"     完全手动：X 方向份数 x Y 方向份数 x 上壳层数 x 下壳层数
+split = "auto"
+
+[shell]
+wall = 1.6               # 壁厚（曲面和转角处局部会略薄，1.6 时最薄约 1.2）
+clearance = 2.5          # 壳与积木的最小间隙（要贴海绵就加上海绵厚度）
+resolution = 0.8         # 计算网格，越小越精细也越慢
+open_axis = "z"          # 开合方向：z 上下开，x / y 左右或前后开
+open_at = "auto"         # 分型面位置："auto" 或 0~1 之间的比例
+
+[joint]                  # 块与块之间用法兰边连接，孔可以穿 M3 螺丝或扎带
+flange_width = 10.0
+flange_thickness = 3.0
+hole_diameter = 3.4
+hole_spacing = 60.0
+
+[output]
+dir = "output"
+density = 1.24           # g/cm3，PLA 约 1.24，PETG 约 1.27
