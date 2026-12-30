@@ -20,6 +20,8 @@ from scipy.ndimage import grey_dilation, label
 from scipy.spatial import cKDTree
 
 import lighten
+import order
+import pads
 
 LDU = 0.4        # 1 LDraw 单位 = 0.4 mm
 VIEW_TRIS = 600_000   # 预览里积木的三角形上限，超过时省略最小的面
@@ -54,7 +56,7 @@ class LDraw:
         for lib in ([Path(library)] if library else []) + builtin_libraries():
             if lib.is_dir():
                 self.dirs += [lib / d for d in
-                              ("parts", "p", "models", "unofficial/parts", "unofficial/p",
+                              ("parts", "p", "models", "", "unofficial/parts", "unofficial/p",
                                "UnOfficial/parts", "UnOfficial/p")]
                 continue
             try:
@@ -96,7 +98,7 @@ class LDraw:
                 break
         if text is None:
             text = next((z.read(names[d + key]).decode("utf-8", "replace") for z, names in self.zips
-                         for d in ("parts/", "p/", "models/") if d + key in names), None)
+                         for d in ("parts/", "p/", "models/", "") if d + key in names), None)
         if text is None:
             # 打包过的模型会带目录前缀，例如 parts/3001.dat
             for d in ("parts/", "p/", "models/"):
@@ -455,6 +457,7 @@ class Half:
         outer = grid.dilate(np.where(inner < 0, -1e6, inner),
                             max(1, math.ceil(s["wall"] / res - 1e-6)), s["wall"])
         self.inner_map, self.outer_map, self.grid = inner, outer, grid
+        self.H, self.pad_mask = H, np.zeros(H.shape, bool)
         self.height = max(float(outer.max()), 0.0)
 
     def area(self):
@@ -488,6 +491,8 @@ def choose_plane(grid, zmin, zmax, cfg):
         z = zmin + f * (zmax - zmin)
         up, low = Half(grid, grid.top - z, cfg), Half(grid, grid.bot + z, cfg)
         cost = up.area() + low.area()
+        if cfg["pads"]["enable"] and not pads.supported((up, low), cfg):
+            cost *= 1.4                                    # 上下都顶得住比省一点料更重要
         if best is None or cost < best[0]:
             best = (cost, z, f, up, low)
     return best[1:]
@@ -602,7 +607,7 @@ def make_shell(halves, grid_n, cfg, limits, fragile, z):
                 for p in points]
         return Manifold.batch_boolean(rods, OpType.Add) if rods else Manifold()
 
-    result, count = [], 0
+    result, count, bolts = [], 0, 0
     for half, layers, name, sign in zip(halves, (nu, nl), ("upper", "lower"), (1, -1)):
         zl = limits[2] if sign > 0 else (-limits[2][1], -limits[2][0])
         lim = [limits[0], limits[1], (-np.inf, zl[1])]
@@ -615,15 +620,16 @@ def make_shell(halves, grid_n, cfg, limits, fragile, z):
                 any(abs(v - p) < keep for p in all_cuts[ax])
 
         # 分型面两侧的孔必须一致，所以只按 x、y 判断
-        holes = drill(hole_points(face, fw / 2, j["hole_spacing"],
-                                  lambda p: near(0, p[0]) or near(1, p[1])), -1, ft + 1)
+        seam = hole_points(face, fw / 2, j["hole_spacing"], lambda p: near(0, p[0]) or near(1, p[1]))
+        holes = drill(seam, -1, ft + 1)
+        bolts += len(seam) if sign > 0 else 0
         body, solid = half.outer, half.outer
         tips, groups = fragile.local(z, sign) if fragile else (np.zeros((0, 3)), [])
         reach = cfg["shell"]["clearance"] + wall + 3.0
         if groups and extra > 0:
             body = solid = half.outer + (half.thick(wall + extra) ^ lighten.zones(groups, reach + extra))
         if L["pattern"] == "voronoi":
-            perf, k = lighten.perforate(half.outer, lim, tips, cfg, reach + extra + L["strut"])
+            perf, k = lighten.perforate(half, lim, tips, cfg, reach + extra + L["strut"])
             body, count = body - perf, count + k
         body += ring.extrude(ft)
         for ax in range(3):
@@ -640,6 +646,7 @@ def make_shell(halves, grid_n, cfg, limits, fragile, z):
                     q = {u: p[0], v: p[1]}
                     return any(near(a, q[a]) for a in q) or 2 in q and q[2] < keep
                 pts = hole_points(sec, fw / 2, j["hole_spacing"], blocked)
+                bolts += len(pts)
                 body += sec.offset(fw, JoinType.Round).extrude(2 * ft) \
                     .translate((0, 0, float(c) - ft)).transform(M)
                 holes += drill(pts, c - ft - 0.5, c + ft + 0.5).transform(M)
@@ -664,7 +671,7 @@ def make_shell(halves, grid_n, cfg, limits, fragile, z):
                     if bits:
                         result.append((f"{name}_x{ix + 1}y{iy + 1}z{iz + 1}", half,
                                        Manifold.batch_boolean(bits, OpType.Add)))
-    return result, count
+    return result, count, bolts
 
 
 def slabs(m, axis, cuts):
@@ -751,6 +758,37 @@ def min_gap(pts, shells):
     surface = np.concatenate([trimesh.sample.sample_surface(m, 40000, seed=0)[0] for *_, m, _, _ in shells])
     some = pts[np.random.default_rng(0).permutation(len(pts))[:150000]]
     return float(cKDTree(surface).query(some, distance_upper_bound=50)[0].min())
+
+
+def lay_flat(mesh, mirrored):
+    """分型面朝下放到原点。下壳的局部坐标是镜像的，沿 Y 再镜像一次就是真实形状翻面后的样子。"""
+    flat = mesh.copy()
+    if mirrored:
+        flat.vertices[:, 1] *= -1
+        flat.invert()
+    flat.apply_translation(-np.r_[flat.bounds.mean(0)[:2], flat.bounds[0, 2]])
+    return flat
+
+
+def write_fit_test(out, halves, cfg, limits, z, usable):
+    """试配件：间隙量规，以及从真实壳上截取的一段试装环。返回 [(文件名, 说明)]。"""
+    (out / "fit_test").mkdir(exist_ok=True)
+    j = cfg["joint"]
+    files = [("gauge.stl", "间隙量规。拿一块 2x2 积木试四个坑，每边间隙依次为 0.2、0.4、0.6、0.8 mm（圆点数即第几档）；"
+                           "三个孔为 3.2、3.4、3.6 mm，用来试 M3 螺丝。")]
+    to_trimesh(order.gauge(j["flange_thickness"])).export(out / "fit_test" / "gauge.stl")
+    area = order.ring_limits(halves, limits, usable, j["flange_width"])
+    if area is not None:
+        plain = dict(cfg, lighten=dict(cfg["lighten"], pattern="none", reinforce=False))
+        ring, _, _ = make_shell(halves, (1, 1, 1, 1), plain, area, None, z)
+        for name, half, m in ring:
+            mesh = lay_flat(to_trimesh(m), half is halves[1])
+            if fits(mesh.extents, usable):
+                n = f"ring_{name[:5]}.stl"
+                mesh.export(out / "fit_test" / n)
+                files.append((n, f"试装环的{'上' if name[0] == 'u' else '下'}半，从壳上截取的 24 mm 宽一段，"
+                                 f"约 {mesh.volume / 1000:.0f} cm³，用来试间隙、垫块和法兰对孔。"))
+    return files
 
 
 def load(cfg):
@@ -851,41 +889,58 @@ def run(cfg, dry=False, loaded=None):
     margin = check_clearance(pts - np.array([0, 0, z]), halves)
     if margin < 0:
         raise RuntimeError("内部错误：内腔与积木相交")
-    parts, holes = make_shell(halves, g, cfg, limits, fragile, z)
+    pad = (0, 0)
+    if cfg["pads"]["enable"]:
+        if not 0 <= cfg["pads"]["gap"] < s["clearance"]:
+            raise UserError("垫块间隙要小于壳的间隙")
+        pad = pads.add_pads(halves, grid, limits, fragile.points[:, :2] if fragile else np.zeros((0, 2)), cfg)
+        print(f"垫块    顶底面 {pad[0]} 个，侧面竖筋 {pad[1]} 条")
+        if check_clearance(pts - np.array([0, 0, z]), halves) < 0:
+            raise RuntimeError("内部错误：垫块与积木相交")
+    play = pads.free_play(pts - np.array([0, 0, z]), halves) if not boxed else None
+    if play:
+        # 换回模型原来的 X、Y、Z，取两侧之和的一半，即居中时每边的余量
+        side = [(play[2 * k] + play[2 * k + 1]) / 2 for k in np.argsort(axes)]
+        print("晃动    居中时每边余量约 X {:.1f}、Y {:.1f}、Z {:.1f} mm".format(*side))
+    parts, holes, bolts = make_shell(halves, g, cfg, limits, fragile, z)
     if not parts:
         raise UserError("选中的范围太小，生成不出壳")
     tag = re.sub(r"[^\w-]+", "_", path.name.split(".")[0])
     out = Path(cfg["output"]["dir"]) / tag
     out.mkdir(parents=True, exist_ok=True)
-    for old in [*out.glob("upper_x*y*z*.stl"), *out.glob("lower_x*y*z*.stl")]:
+    for old in [*out.glob("*upper_x*y*z*.stl"), *out.glob("*lower_x*y*z*.stl"), *out.glob("fit_test/*.stl")]:
         old.unlink()                                       # 换分块方式后不留旧文件
     scene, total, pieces, shells = trimesh.Scene(), 0.0, [], []
     centre = np.r_[grid.lo + (grid.n - 1) * res / 2, 0]
     if L["pattern"] == "voronoi":
         print(f"镂空    {holes} 个孔")
     print()
+    rows, blown = [], []
     for k, (name, half, m) in enumerate(parts):
+        name = f"{k + 1:02d}_{name}"
         mesh = to_trimesh(m)
         ext = mesh.extents
         if not mesh.is_watertight:
             raise RuntimeError(f"{name} 不是封闭网格")
         if not fits(ext, usable):
             raise RuntimeError(f"{name} 尺寸 {ext.round(1)} 超出打印机")
-        flat = mesh.copy()
-        if half is low:                                    # 镜像还原成真实形状，再翻面打印
-            flat.vertices[:, 1] *= -1
-            flat.invert()
+        flat = lay_flat(mesh, half is low)
+        if half is low:                                    # 局部坐标是镜像的，还原成真实形状
             mesh.vertices[:, 2] *= -1
             mesh.invert()
-        flat.apply_translation(-np.r_[flat.bounds.mean(0)[:2], flat.bounds[0, 2]])
         flat.export(out / f"{name}.stl")
         shift = (mesh.bounds.mean(0) - centre) * 0.35
         # 预览里的“拆开”：先沿开合方向让出整个高度，再向四周散开
         away = np.r_[shift[:2] * 2, (up.height + low.height) * (0.7 if half is up else -0.7) + shift[2]]
-        shells.append([name, name[:5], mesh.copy(), 0.0, away])
+        shells.append([name, name[3:8], mesh.copy(), 0.0, away])
         mesh.apply_translation(shift)
         mesh.visual.face_colors = [*PIECE_COLOURS[k % 6], 255]
         scene.add_geometry(mesh, node_name=name, geom_name=name)
+        far = shells[-1][2].copy()
+        far.apply_translation(away * 0.6)
+        far.vertices = far.vertices[:, np.argsort(axes)]
+        blown.append(far)
+        rows.append(dict(no=k + 1, file=f"{name}.stl", x=ext[0], y=ext[1], z=ext[2], cm3=flat.volume / 1000))
         grams = flat.volume / 1000 * cfg["output"]["density"]
         total += grams
         shells[-1][3] = grams
@@ -898,8 +953,13 @@ def run(cfg, dry=False, loaded=None):
     print(f"\n共 {len(parts)} 个 STL，实心约 {total:.0f} g（不含支撑）")
     local = pts - np.array([0, 0, z])
     data = view_data(tag, view, shells, axes, z, total, min_gap(local, shells), fragile)
+    data["pads"] = sum(pad) > 0
     (out / "preview.html").write_text(viewer_page(data), "utf-8")
-    print(f"已写入 {out}/，用浏览器打开 preview.html 看包裹效果")
+    info = dict(cm3=sum(r["cm3"] for r in rows), bolts=bolts, pads=sum(pad) > 0,
+                fit=write_fit_test(out, halves, cfg, limits, z, usable))
+    order.package(out, tag, rows, blown, [PIECE_COLOURS[k % 6] for k in range(len(rows))], info, cfg)
+    print(f"试配件  {len(info['fit'])} 件，建议先打；螺丝约 {bolts} 套")
+    print(f"已写入 {out}/：preview.html 看包裹效果，order.zip 发给代打商家")
     return dict(view=data, points=pts - np.array([0, 0, z]), halves=halves, parts=parts, pieces=pieces,
                 usable=usable, grid=g, out=out, grams=total)
 
@@ -916,6 +976,7 @@ def main():
     a.add_argument("--printer", help="打印机预设名，或 220x220x250")
     a.add_argument("--pieces", help="auto / 总块数 / XxYx上层x下层")
     a.add_argument("--pattern", choices=["voronoi", "none"], help="镂空图案，none 为实心壳")
+    a.add_argument("--no-pads", action="store_true", help="不要内部防晃垫块")
     a.add_argument("--box", help="包裹范围，6 个 0~1 的比例，如 0,0.5,0,1,0,1 表示只包 X 方向前一半")
     a.add_argument("--dry-run", action="store_true", help="只看分块方案，不生成 STL")
     o = a.parse_args()
@@ -938,6 +999,8 @@ def main():
             cfg["pieces"]["split"] = o.pieces
         if o.pattern:
             cfg["lighten"]["pattern"] = o.pattern
+        if o.no_pads:
+            cfg["pads"]["enable"] = False
         if o.box:
             try:
                 cfg["wrap"]["box"] = [float(v) for v in o.box.split(",")]

@@ -9,7 +9,7 @@
 import numpy as np
 import trimesh
 from manifold3d import CrossSection, JoinType, Manifold, OpType
-from scipy.ndimage import distance_transform_edt, label
+from scipy.ndimage import binary_dilation, distance_transform_edt, label
 from scipy.spatial import cKDTree
 
 
@@ -104,15 +104,18 @@ def surface_points(outer, limits, spacing):
     return p, n / np.linalg.norm(n, axis=1, keepdims=True)
 
 
-def perforate(outer, limits, fragile_pts, cfg, keep_out):
+def perforate(half, limits, fragile_pts, cfg, keep_out):
     """返回要从壳上减去的所有孔。"""
     L, wall = cfg["lighten"], cfg["shell"]["wall"]
     ft, strut = cfg["joint"]["flange_thickness"], L["strut"]
     big, small = L["cell_size"], max(L["cell_size"] * 0.6, strut + 4)
-    p, n = surface_points(outer, limits, 1.0)
+    p, n = surface_points(half.outer, limits, 1.0)
     if len(p) < 50:
         return Manifold(), 0
     banned = (p[:, 2] < ft + strut / 2) & (n[:, 2] < 0.7)
+    if half.pad_mask.any():                                       # 垫块背后保持实心
+        ij = np.round((p[:, :2] - half.grid.lo) / half.grid.res).astype(int).clip(0, half.grid.n - 1)
+        banned |= binary_dilation(half.pad_mask, iterations=2)[tuple(ij.T)]
     size = np.full(len(p), float(big))
     if len(fragile_pts):
         d = cKDTree(fragile_pts).query(p, workers=-1)[0]

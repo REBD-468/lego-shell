@@ -13,7 +13,6 @@ import tomllib
 import traceback
 import urllib.parse
 import webbrowser
-import zipfile
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -47,6 +46,7 @@ def settings(q):
     cfg["lighten"].update(pattern="voronoi" if q["lighten"] else "none", reinforce=bool(q["reinforce"]),
                           cell_size=number(q, "cell_size", "孔距"), strut=number(q, "strut", "筋宽"),
                           extra_wall=number(q, "extra_wall", "加厚"))
+    cfg["pads"].update(enable=bool(q["pads"]), gap=number(q, "gap", "垫块间隙"))
     cfg["wrap"]["box"] = q["box"]
     cfg["output"]["dir"] = str(HERE / "output")
     return cfg
@@ -81,15 +81,14 @@ def generate(q, body):
     log.seek(0, 2)
     with contextlib.redirect_stdout(log):
         r = ls.run(cfg, loaded=loaded)
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for part, _ in r["pieces"]:
-            z.write(r["out"] / f"{part}.stl", f"{part}.stl")
     ZIPS.clear()
-    ZIPS[r["out"].name] = buf.getvalue()
-    head = [l for l in log.getvalue().splitlines() if l.strip() and not l.startswith("  upper")
-            and not l.startswith("  lower")]
-    return {"log": "\n".join(head), "data": r["view"], "zip": "/zip/" + urllib.parse.quote(r["out"].name)}
+    name = r["out"].name
+    for kind in ("order", "fit_test"):
+        ZIPS[f"{name}-{kind}.zip"] = (r["out"] / f"{kind}.zip").read_bytes()
+    head = [l for l in log.getvalue().splitlines() if l.strip() and not re.match(r"  \d+_", l)]
+    return {"log": "\n".join(head), "data": r["view"], 
+            "zip": "/zip/" + urllib.parse.quote(f"{name}-order.zip"),
+            "fit": "/zip/" + urllib.parse.quote(f"{name}-fit_test.zip")}
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -126,12 +125,13 @@ class Handler(BaseHTTPRequestHandler):
                         real_size=m["real_size"] or "", ldraw_library=m["ldraw_library"],
                         main_body_only=m["main_body_only"],
                         lighten=t["pattern"] == "voronoi", reinforce=t["reinforce"],
-                        cell_size=t["cell_size"], strut=t["strut"], extra_wall=t["extra_wall"])
+                        cell_size=t["cell_size"], strut=t["strut"], extra_wall=t["extra_wall"],
+                        pads=BASE["pads"]["enable"], gap=BASE["pads"]["gap"])
             self.reply(200, ls.viewer_page(app=init).encode(), "text/html; charset=utf-8")
         elif self.path.startswith("/zip/") and urllib.parse.unquote(self.path[5:]) in ZIPS:
             self.reply(200, ZIPS[urllib.parse.unquote(self.path[5:])], "application/zip",
                        [("Content-Disposition",
-                         f"attachment; filename*=UTF-8''{self.path[5:]}-shell.zip")])
+                         f"attachment; filename*=UTF-8''{self.path[5:]}")])
         else:
             self.reply(404, b"not found", "text/plain")
 
