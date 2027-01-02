@@ -47,6 +47,12 @@ def settings(q):
                           cell_size=number(q, "cell_size", "孔距"), strut=number(q, "strut", "筋宽"),
                           extra_wall=number(q, "extra_wall", "加厚"))
     cfg["pads"].update(enable=bool(q["pads"]), gap=number(q, "gap", "垫块间隙"))
+    cfg["mode"] = q["mode"]
+    st = cfg["stand"]
+    st.update({k: number(q, k, n) for k, n in (("pitch", "抬头角度"), ("roll", "侧倾角度"), ("yaw", "朝向"),
+                                               ("lift", "离台高度"), ("embed", "嵌入深度"),
+                                               ("stable_angle", "目标倾斜角"), ("friction", "摩擦系数"))},
+              text=q["text"], shape=q["shape"], style=q["style"], theme=q["theme"], tiles=q["tiles"].strip() or "auto", strap_slots=bool(q["strap_slots"]))
     cfg["wrap"]["box"] = q["box"]
     cfg["output"]["dir"] = str(HERE / "output")
     return cfg
@@ -126,7 +132,9 @@ class Handler(BaseHTTPRequestHandler):
                         main_body_only=m["main_body_only"],
                         lighten=t["pattern"] == "voronoi", reinforce=t["reinforce"],
                         cell_size=t["cell_size"], strut=t["strut"], extra_wall=t["extra_wall"],
-                        pads=BASE["pads"]["enable"], gap=BASE["pads"]["gap"])
+                        pads=BASE["pads"]["enable"], gap=BASE["pads"]["gap"], mode=BASE["mode"],
+                        **{k: BASE["stand"][k] for k in ("pitch", "roll", "yaw", "lift", "text", "shape", "theme",
+                                                         "style", "strap_slots", "tiles", "embed", "stable_angle", "friction")})
             self.reply(200, ls.viewer_page(app=init).encode(), "text/html; charset=utf-8")
         elif self.path.startswith("/zip/") and urllib.parse.unquote(self.path[5:]) in ZIPS:
             self.reply(200, ZIPS[urllib.parse.unquote(self.path[5:])], "application/zip",

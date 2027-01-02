@@ -30,6 +30,7 @@ class Fragile:
             between &= np.maximum.accumulate(solid, ax) & \
                 np.flip(np.maximum.accumulate(np.flip(solid, ax), ax), ax)
         solid |= between
+        self.solid = solid
         # 细杆在三个方向的截面里都放不下直径为 thickness 的圆盘；薄板至少有一个方向放得下，不算突出件
         far_apart = [np.where(np.arange(3) == ax, 1e4, 1.0) for ax in range(3)]
         depth = [distance_transform_edt(solid, sampling=f) * v for f in far_apart]
@@ -109,7 +110,10 @@ def perforate(half, limits, fragile_pts, cfg, keep_out):
     L, wall = cfg["lighten"], cfg["shell"]["wall"]
     ft, strut = cfg["joint"]["flange_thickness"], L["strut"]
     big, small = L["cell_size"], max(L["cell_size"] * 0.6, strut + 4)
-    p, n = surface_points(half.outer, limits, 1.0)
+    H = np.where(half.outer_map > 0, half.outer_map, 0)
+    total = (np.abs(np.diff(H, axis=0)).sum() + np.abs(np.diff(H, axis=1)).sum()) * half.grid.res + (H > 0).sum() * half.grid.res ** 2
+    step = float(np.clip((total / 6e5) ** 0.5, 1.0, 2.0))         # 大壳放宽采样间距，控制内存和时间
+    p, n = surface_points(half.outer, limits, step)
     if len(p) < 50:
         return Manifold(), 0
     banned = (p[:, 2] < ft + strut / 2) & (n[:, 2] < 0.7)
@@ -126,7 +130,7 @@ def perforate(half, limits, fragile_pts, cfg, keep_out):
     beta = 0.8 * big
     q = np.hstack([p, n * beta])
     rng = np.random.default_rng(3)
-    area = 0.5                                                    # 每个采样点代表的面积
+    area = 0.5 * step ** 2                                                   # 每个采样点代表的面积
     count = max(1, int((area / (0.87 * size ** 2)).sum()))
     prob = size ** -2.0
     seeds = q[rng.choice(len(q), min(count, len(q)), replace=False, p=prob / prob.sum())]
@@ -167,10 +171,10 @@ def perforate(half, limits, fragile_pts, cfg, keep_out):
         cand = pix[inside]
         if len(cand) == 0:
             continue
-        dist, j = surf.query(c[i] + cand @ frame, distance_upper_bound=3)
+        dist, j = surf.query(c[i] + cand @ frame, distance_upper_bound=3 * step)
         hit = np.minimum(j, len(p) - 1)
         off = np.abs((p[hit] - c[i]) @ w)
-        bad = cand[(dist > 1.3) | (off > 1.3) | (n[hit] @ w < 0.8) | banned[hit]]
+        bad = cand[(dist > 1.3 * step) | (off > 1.3) | (n[hit] @ w < 0.8) | banned[hit]]
         for _ in range(16):                                       # 逐个用半平面切掉不能开孔的地方
             if len(bad) == 0:
                 break

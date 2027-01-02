@@ -1,6 +1,32 @@
 # lego-shell 配置。长度单位全部是毫米。
 # 命令行参数（--set / --printer / --pieces 等）会覆盖这里的值。
 
+mode = "stand"           # "stand" 展示底座，"shell" 保护壳
+
+[stand]
+pitch = 0                # 抬头角度（度），飞行器常用 10~25
+roll = 0                 # 侧倾角度
+yaw = 0                  # 模型在底座上的朝向，正面默认朝铭牌
+lift = 40                # 模型最低处离底板的高度（直接停放时不用）
+theme = "plain"          # 场景：plain 素面，apron 停机坪，carrier 航母甲板，spaceport 太空港平台，
+                         #       road 公路街道，moon 月面，sea 海面
+style = "auto"           # 支撑："parked" 直接停放贴合，"saddle" 鞍座整条贴合，"branch" 主干分枝，"posts" 独立立柱
+                         #       "auto" 平放时优先停放，其次鞍座；倾斜时用托爪
+shape = "rect"           # 素面底板的形状："rect" 圆角矩形，"ellipse" 椭圆
+embed = 0                # 嵌入深度：停放时陷入场景面多深，鞍座是挡边高度，托爪是挡边加高多少；0 = 由稳定性分析自动决定
+stable_angle = 20        # 目标：模型在底座上至少能承受这么大的倾斜，达到就不再加深
+friction = 0.25          # 积木与打印件的摩擦系数，光滑件约 0.2，贴防滑胶垫可填 0.6
+scene_scale = 1.0        # 场景底板相对模型占地的大小，超出打印机时自动缩小
+base_scale = 0.5         # 素面底板相对模型占地的大小；不够稳时会自动加大
+thickness = 4.0          # 底板厚度
+min_tip_angle = 15       # 至少歪过这个角度才会倒
+text = ""                # 铭牌文字，留空则没有
+text_height = 7.0
+font = ""                # 留空自动用系统字体；也可填 .ttf / .ttc 路径
+tiles = "auto"           # 底板拼接："auto" 放不下时自动分块，"off" 缩到一块以内，"3x2" 指定 X 方向 3 块、Y 方向 2 块
+key_gap = 0.12           # 蝴蝶榫每边的间隙，先打 fit_test/joint.stl 试松紧
+strap_slots = false      # 两侧加绑带槽，搬运时可以用魔术贴带固定
+
 [model]
 set  = "889-1"           # 套装编号：在 models_dir 里找文件名以它开头的模型
 file = ""                # 或者直接写模型路径（.mpd .ldr .io .fbx .glb .stl .obj 等），填了就忽略 set

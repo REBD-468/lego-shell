@@ -16,14 +16,17 @@ from pathlib import Path
 import numpy as np
 import trimesh
 from manifold3d import JoinType, Manifold, Mesh, OpType
-from scipy.ndimage import grey_dilation, label
+from scipy.ndimage import binary_dilation, grey_dilation, label
 from scipy.spatial import cKDTree
 
 import lighten
 import order
 import pads
+import split
+import stand
 
 LDU = 0.4        # 1 LDraw 单位 = 0.4 mm
+MAX_POINTS = 12_000_000  # 采样点上限，超过时只取外露表面并放大间距
 VIEW_TRIS = 600_000   # 预览里积木的三角形上限，超过时省略最小的面
 OUT = -30.0      # 高度图中“此处没有东西”的高度，必须低于 -法兰宽度
 AXES = {"z": (0, 1, 2), "x": (1, 2, 0), "y": (2, 0, 1)}
@@ -148,10 +151,67 @@ class LDraw:
             self.pt_cache[key] = out
         return self.pt_cache[key]
 
+    def _count(self, key, memo):
+        """按当前间距采样的总点数（只采样零件，不展开实例）。"""
+        if key.endswith(".dat"):
+            return len(self._points(key))
+        if key not in memo:
+            memo[key] = 0
+            refs, tris = self._parse(key)
+            memo[key] = sum(self._count(k, memo) for *_, k in refs) + 4 * len(tris)
+        return memo[key]
+
+    def _placed(self, key, m, p):
+        """逐个给出摆好位置的零件采样点，不在内存里保留整个模型。"""
+        if key.endswith(".dat"):
+            yield self._points(key) @ m.T + p
+            return
+        refs, tris = self._parse(key)
+        if tris:
+            yield sample(np.array(tris).reshape(-1, 3, 3), self.step) @ m.T + p
+        for a, b, k in refs:
+            yield from self._placed(k, m @ a.astype(np.float32), m @ b.astype(np.float32) + p)
+
+    def _stream(self):
+        yield from self._placed(self.main, np.eye(3, dtype=np.float32), np.zeros(3, np.float32))
+
     def points(self):
-        p = self._points(self.main) * LDU
+        fine = self.step
+        if self._count(self.main, {}) <= MAX_POINTS:
+            p = self._points(self.main) * LDU
+        else:
+            p = self._outer_points(fine) * LDU
         return np.stack([p[:, 0], p[:, 2], -p[:, 1]], 1)   # LDraw 的 -Y 朝上
 
+    def _outer_points(self, fine):
+        """大模型：先粗采样找出从外面够不着的内部，再只对外露表面细采样。"""
+        self.step = 1.5 / LDU
+        self.pt_cache.clear()
+        rough = np.concatenate(list(self._stream()))
+        lo, size = rough.min(0), np.ptp(rough, axis=0)
+        v = max(2.0 / LDU, float((size.prod() / 6e7) ** (1 / 3)))
+        lo = lo - 3 * v
+        ij = np.floor((rough - lo) / v).astype(np.int32)
+        solid = np.zeros(ij.max(0) + 4, bool)
+        solid[tuple(ij.T)] = True
+        lab, _ = label(~solid)
+        near = binary_dilation(lab == lab[0, 0, 0], iterations=2)     # 与外界连通的空间，再向里两格
+        del lab, solid
+        share = near[tuple(ij.T)].mean()
+        del rough, ij
+        self.step = fine
+        for _ in range(6):                                           # 点数仍太多就放大间距，最大 1 mm
+            self.pt_cache.clear()
+            n = self._count(self.main, {}) * share
+            if n <= MAX_POINTS or self.step >= 1.0 / LDU:
+                break
+            self.step = min(self.step * max(1.1, (n / MAX_POINTS) ** 0.6), 1.0 / LDU)
+        out = []
+        for p in self._stream():
+            p = p.astype(np.float32)
+            out.append(p[near[tuple(np.floor((p - lo) / v).astype(np.int32).T)]])
+        print(f"        大型模型：只取外露表面，采样间距 {self.step * LDU:.2f} mm")
+        return np.concatenate(out)
 
     # 以下只用于预览：带颜色的三角形
 
@@ -586,7 +646,58 @@ def axis_matrix(axis):
     return m
 
 
-def make_shell(halves, grid_n, cfg, limits, fragile, z):
+def seam_cuts(halves, span, n, axis, size, fragile):
+    """x 或 y 方向的切口位置：避开突出件和垫块，走截面小的地方，并让各块大小均匀。"""
+    if n == 1:
+        return np.zeros(0)
+    a, b = span
+    length = int(round(b - a))
+    at = a + np.arange(length + 1) * (b - a) / length
+    g = halves[0].grid
+    i = np.round((at - g.lo[axis]) / g.res).astype(int).clip(0, g.n[axis] - 1)
+    H = [np.moveaxis(np.where(h.outer_map > 0, h.outer_map, 0), axis, 0) for h in halves]
+    edge = sum(2 * np.abs(np.diff(h, axis=1)).sum(1) + 2 * (h > 0).sum(1) * g.res for h in H)[i]   # 法兰要绕的长度
+    cost = 1.0 * edge / max(edge.max(), 1)
+    pad = sum(np.moveaxis(h.pad_mask, axis, 0).any(1) for h in halves)[i] > 0
+    cost = cost + 0.15 * pad
+    if fragile and len(fragile.points):
+        near = np.zeros(length + 1)
+        q = np.round((fragile.points[:, axis] - a) * length / (b - a)).astype(int)
+        np.add.at(near, q[(q >= 0) & (q <= length)], 1.0)
+        near = np.convolve(near > 0, np.ones(13), "same") > 0         # 突出件前后 6 mm
+        cost = cost + 1.5 * near
+    got = split.best_cuts(cost, size * length / (b - a) - 0.5, n, 1.0, mass=edge[:-1], sliver=1.5)
+    return at[got[1]] if got else np.linspace(a, b, n + 1)[1:-1]
+
+
+def merge_scraps(result, usable):
+    """把很小的碎块并到相邻的块里（并完仍放得进打印机时）。"""
+    result = list(result)
+    typical = np.median([m.volume() for *_, m in result])
+    for item in sorted(result, key=lambda r: r[2].volume()):
+        name, half, m = item
+        if m.volume() > 0.2 * typical:
+            break
+        a = np.array(m.bounding_box())
+        best = None
+        for k, (_, h2, other) in enumerate(result):
+            if h2 is not half or other is m:
+                continue
+            b = np.array(other.bounding_box())
+            share = np.minimum(a[3:], b[3:]) - np.maximum(a[:3], b[:3])
+            lo, hi = np.minimum(a[:3], b[:3]), np.maximum(a[3:], b[3:])
+            if share.min() < -0.01 or (share > 3).sum() < 2 or not fits(hi - lo, usable):
+                continue
+            both = m + other
+            if len(both.decompose()) <= len(other.decompose()) and (best is None or share.max() > best[0]):
+                best = (share.max(), k, both)
+        if best:
+            result[best[1]] = (result[best[1]][0], half, best[2])
+            result = [r for r in result if r[2] is not m]
+    return result
+
+
+def make_shell(halves, grid_n, cfg, limits, fragile, z, usable=None):
     """limits: 局部坐标里 (x, y, z) 的包裹范围，无限制时为 ±inf。"""
     j, L = cfg["joint"], cfg["lighten"]
     fw, ft, hr = j["flange_width"], j["flange_thickness"], j["hole_diameter"] / 2
@@ -599,7 +710,13 @@ def make_shell(halves, grid_n, cfg, limits, fragile, z):
     ring = plate - face.offset(-2.0, JoinType.Round)
     b = plate.bounds()
     span = [(max(b[k], limits[k][0]), min(b[k + 2], limits[k][1])) for k in (0, 1)]
-    cuts = [np.linspace(*span[0], nx + 1)[1:-1], np.linspace(*span[1], ny + 1)[1:-1]]
+    lim_xy = None
+    if usable is not None and nx * ny > 1:                 # 打印时允许转 90 度，选放得下的朝向
+        need = [(q - p) / k for (p, q), k in zip(span, (nx, ny))]
+        lim_xy = min(((usable[0], usable[1]), (usable[1], usable[0])),
+                     key=lambda u: max(need[0] / u[0], need[1] / u[1]))
+    cuts = [seam_cuts(halves, span[k], m, k, lim_xy[k], fragile) if lim_xy else np.linspace(*span[k], m + 1)[1:-1]
+            for k, m in enumerate((nx, ny))]
     keep = ft + hr + 3.5                                  # 孔到其它拼缝的最小距离
 
     def drill(points, lo, hi):
@@ -621,10 +738,19 @@ def make_shell(halves, grid_n, cfg, limits, fragile, z):
 
         # 分型面两侧的孔必须一致，所以只按 x、y 判断
         seam = hole_points(face, fw / 2, j["hole_spacing"], lambda p: near(0, p[0]) or near(1, p[1]))
+        tips, groups = fragile.local(z, sign) if fragile else (np.zeros((0, 3)), [])
+        if layers > 1 and usable is not None and np.isfinite(top):     # 层间切口也避开突出件
+            length = int(top)
+            cost = np.zeros(length + 1)
+            q = np.round(tips[:, 2]).astype(int) if len(tips) else np.zeros(0, int)
+            np.add.at(cost, q[(q >= 0) & (q <= length)], 1.0)
+            got = split.best_cuts(1.5 * (np.convolve(cost > 0, np.ones(13), "same") > 0), usable[2] - 1, layers, 1.0)
+            if got:
+                zc = np.array(got[1], float) * top / length
+                all_cuts[2] = zc
         holes = drill(seam, -1, ft + 1)
         bolts += len(seam) if sign > 0 else 0
         body, solid = half.outer, half.outer
-        tips, groups = fragile.local(z, sign) if fragile else (np.zeros((0, 3)), [])
         reach = cfg["shell"]["clearance"] + wall + 3.0
         if groups and extra > 0:
             body = solid = half.outer + (half.thick(wall + extra) ^ lighten.zones(groups, reach + extra))
@@ -671,7 +797,7 @@ def make_shell(halves, grid_n, cfg, limits, fragile, z):
                     if bits:
                         result.append((f"{name}_x{ix + 1}y{iy + 1}z{iz + 1}", half,
                                        Manifold.batch_boolean(bits, OpType.Add)))
-    return result, count, bolts
+    return (merge_scraps(result, usable) if usable is not None and len(result) > 2 else result), count, bolts
 
 
 def slabs(m, axis, cuts):
@@ -710,11 +836,13 @@ def check_clearance(pts, halves):
 PIECE_COLOURS = [(90, 150, 210), (240, 170, 80), (120, 190, 130), (210, 110, 110), (160, 130, 200), (120, 120, 120)]
 
 
-def view_data(title, view, shells=(), axes=(0, 1, 2), z=0, grams=0, gap=0, fragile=None):
+def view_data(title, view, shells=(), axes=(0, 1, 2), z=0, grams=0, gap=0, fragile=None, hot=None,
+              colours=None):
     """整理成网页预览用的数据：坐标量化到 16 位，还原成原来的朝向。"""
     back = np.argsort(axes)
     tris, rgb = view
-    hot = fragile.contains(tris.mean(1)[:, axes]) if fragile else np.zeros(len(tris), bool)
+    if hot is None:
+        hot = fragile.contains(tris.mean(1)[:, axes]) if fragile else np.zeros(len(tris), bool)
     model = [(t, int(c), h) for h in (False, True) for c in np.unique(rgb)
              if len(t := tris[(rgb == c) & (hot == h)].reshape(-1, 3))]
     zero = np.array([0, 0, z])
@@ -735,7 +863,7 @@ def view_data(title, view, shells=(), axes=(0, 1, 2), z=0, grams=0, gap=0, fragi
 
     parts = []
     for k, ((name, side, mesh, g, off), v) in enumerate(zip(shells, every)):
-        parts.append(dict(name=name, side=side, color=PIECE_COLOURS[k % 6], grams=round(g),
+        parts.append(dict(name=name, side=side, color=(colours or PIECE_COLOURS)[k % len(colours or PIECE_COLOURS)], grams=round(g),
                           size=[round(e) for e in mesh.extents], offset=[float(o) for o in off[back]],
                           **pack(v, mesh.faces)))
     r = [v.tolist() for v in (lo, hi)]
@@ -809,14 +937,7 @@ def wrap_range(cfg, pts):
                      for k, (a, b) in enumerate(zip(box[::2], box[1::2]))])
 
 
-def run(cfg, dry=False, loaded=None):
-    s, j = cfg["shell"], cfg["joint"]
-    if s["open_axis"] not in AXES:
-        raise UserError("shell.open_axis 只能是 x、y 或 z")
-    if min(s["wall"], s["clearance"], s["resolution"], j["flange_thickness"]) <= 0:
-        raise UserError("壁厚、间隙、网格和法兰厚度都必须大于 0")
-    if not j["hole_diameter"] + 4 <= j["flange_width"] <= 25:
-        raise UserError("flange_width 至少要比孔径大 4 mm，且不超过 25 mm")
+def printable_size(cfg):
     raw = str(cfg["printer"]["use"])
     if raw in cfg["printers"]:
         bed = cfg["printers"][raw]
@@ -831,6 +952,22 @@ def run(cfg, dry=False, loaded=None):
     usable = (bed[0] - 2 * mg, bed[1] - 2 * mg, bed[2] - mg)
     if min(usable) <= 0:
         raise UserError("成型尺寸减去 margin 后没有剩余空间")
+    return bed, usable
+
+
+def run(cfg, dry=False, loaded=None):
+    bed, usable = printable_size(cfg)
+    if cfg["mode"] == "stand":
+        return stand.run(cfg, sys.modules[__name__], usable, loaded)
+    if cfg["mode"] != "shell":
+        raise UserError("mode 只能是 stand（展示底座）或 shell（保护壳）")
+    s, j = cfg["shell"], cfg["joint"]
+    if s["open_axis"] not in AXES:
+        raise UserError("shell.open_axis 只能是 x、y 或 z")
+    if min(s["wall"], s["clearance"], s["resolution"], j["flange_thickness"]) <= 0:
+        raise UserError("壁厚、间隙、网格和法兰厚度都必须大于 0")
+    if not j["hole_diameter"] + 4 <= j["flange_width"] <= 25:
+        raise UserError("flange_width 至少要比孔径大 4 mm，且不超过 25 mm")
 
     L = cfg["lighten"]
     if L["pattern"] not in ("voronoi", "none"):
@@ -902,7 +1039,7 @@ def run(cfg, dry=False, loaded=None):
         # 换回模型原来的 X、Y、Z，取两侧之和的一半，即居中时每边的余量
         side = [(play[2 * k] + play[2 * k + 1]) / 2 for k in np.argsort(axes)]
         print("晃动    居中时每边余量约 X {:.1f}、Y {:.1f}、Z {:.1f} mm".format(*side))
-    parts, holes, bolts = make_shell(halves, g, cfg, limits, fragile, z)
+    parts, holes, bolts = make_shell(halves, g, cfg, limits, fragile, z, usable)
     if not parts:
         raise UserError("选中的范围太小，生成不出壳")
     tag = re.sub(r"[^\w-]+", "_", path.name.split(".")[0])
@@ -968,8 +1105,18 @@ def main():
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8")
         sys.stderr.reconfigure(encoding="utf-8")
-    a = argparse.ArgumentParser(description="为乐高成品生成可 3D 打印的保护壳")
+    a = argparse.ArgumentParser(description="为乐高成品生成可 3D 打印的展示底座或保护壳")
     a.add_argument("--config", default="config.toml", help="配置文件")
+    a.add_argument("--mode", choices=["stand", "shell"], help="stand 展示底座，shell 保护壳")
+    a.add_argument("--pitch", type=float, help="底座：抬头角度")
+    a.add_argument("--roll", type=float, help="底座：侧倾角度")
+    a.add_argument("--yaw", type=float, help="底座：模型朝向")
+    a.add_argument("--lift", type=float, help="底座：模型最低处离底板的高度（毫米）")
+    a.add_argument("--text", help="底座：铭牌文字")
+    a.add_argument("--theme", help="底座：场景主题 plain/apron/carrier/spaceport/road/moon/sea")
+    a.add_argument("--support", help="底座：支撑方式 auto/parked/saddle/branch/posts")
+    a.add_argument("--tiles", help="底座：底板拼接 auto / off / 3x2")
+    a.add_argument("--embed", type=float, help="底座：嵌入深度（毫米），0 为自动")
     a.add_argument("--set", help="套装编号，如 7140-1")
     a.add_argument("--file", help="直接指定模型文件")
     a.add_argument("--real-size", type=float, help="实物最长边（毫米），FBX/GLB 等模型按它缩放")
@@ -987,6 +1134,13 @@ def main():
             raise UserError(f"找不到配置文件 {o.config}")
         except tomllib.TOMLDecodeError as e:
             raise UserError(f"配置文件格式错误：{e}")
+        if o.mode:
+            cfg["mode"] = o.mode
+        for k in ("pitch", "roll", "yaw", "lift", "text", "theme", "embed", "tiles"):
+            if getattr(o, k) is not None:
+                cfg["stand"][k] = getattr(o, k)
+        if o.support:
+            cfg["stand"]["style"] = o.support
         if o.set:
             cfg["model"].update(set=o.set, file="")
         if o.file:

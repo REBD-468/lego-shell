@@ -3,3 +3,4 @@ scipy
 manifold3d>=3.0
 trimesh
 ufbx
+fonttools
