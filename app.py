@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """本地界面：导入模型、生成保护壳、看包裹效果、下载 STL。运行 python app.py 即可。"""
+import base64
 import contextlib
 import copy
 import hashlib
@@ -16,6 +17,9 @@ import webbrowser
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+import numpy as np
+
+import decor
 import lego_shell as ls
 
 HERE = Path(__file__).parent
@@ -42,7 +46,7 @@ def settings(q):
                         open_axis=q["open_axis"])
     cfg["model"].update(real_size=number(q, "real_size", "实物最长边"),
                         ldraw_library=q["ldraw_library"].strip().strip('"'),
-                        main_body_only=bool(q["main_body_only"]))
+                        main_body_only=bool(q["main_body_only"]), allow_missing=bool(q["allow_missing"]))
     cfg["lighten"].update(pattern="voronoi" if q["lighten"] else "none", reinforce=bool(q["reinforce"]),
                           cell_size=number(q, "cell_size", "孔距"), strut=number(q, "strut", "筋宽"),
                           extra_wall=number(q, "extra_wall", "加厚"))
@@ -52,7 +56,7 @@ def settings(q):
     st.update({k: number(q, k, n) for k, n in (("pitch", "抬头角度"), ("roll", "侧倾角度"), ("yaw", "朝向"),
                                                ("lift", "离台高度"), ("embed", "嵌入深度"),
                                                ("stable_angle", "目标倾斜角"), ("friction", "摩擦系数"))},
-              text=q["text"], shape=q["shape"], style=q["style"], theme=q["theme"], tiles=q["tiles"].strip() or "auto", strap_slots=bool(q["strap_slots"]))
+              text=q["text"], shape=q["shape"], style=q["style"], theme=q["theme"], tiles=q["tiles"].strip() or "auto", strap_slots=bool(q["strap_slots"]), margin=number(q, "margin", "四周加宽"), decor=q["decor"])
     cfg["wrap"]["box"] = q["box"]
     cfg["output"]["dir"] = str(HERE / "output")
     return cfg
@@ -97,6 +101,29 @@ def generate(q, body):
             "fit": "/zip/" + urllib.parse.quote(f"{name}-fit_test.zip")}
 
 
+def decorate(q, body):
+    """编辑器用：每件装饰的网格和占地轮廓，不做布尔运算，所以很快。"""
+    try:
+        want = json.loads(body)
+        top, out = float(want["top"]), []
+        for d in decor.parse(want["items"]):
+            m = decor.make(d).trim_by_plane((0, 0, 1), 0).translate((0, 0, top))
+            g = m.to_mesh()
+            v = np.asarray(g.vert_properties)[:, :3]
+            lo, step = v.min(0), float(np.ptp(v, axis=0).max() / 65000)
+            p = np.hstack([np.round((v - lo) / step), np.zeros((len(v), 1))]).astype("<u2")
+            hull = m.project().hull().simplify(0.3).to_polygons()[0] if d["type"] != "fence" else []
+            out.append(dict(pos=base64.b64encode(p.tobytes()).decode(), qlo=lo.tolist(), qs=step,
+                            idx=base64.b64encode(np.asarray(g.tri_verts).astype("<u4").tobytes()).decode(),
+                            color=decor.COLOURS[decor.group(d)], high=float(v[:, 2].max() - top),
+                            hull=np.round(hull, 1).tolist()))
+    except decor.DecorError as e:
+        raise ls.UserError(str(e))
+    except (KeyError, TypeError, ValueError):
+        raise ls.UserError("装饰布置的格式不对")
+    return {"items": out}
+
+
 class Handler(BaseHTTPRequestHandler):
     def log_message(self, *a):
         pass
@@ -129,12 +156,12 @@ class Handler(BaseHTTPRequestHandler):
             init = dict(px=bed[0], py=bed[1], pz=bed[2], split=str(BASE["pieces"]["split"]),
                         wall=s["wall"], clearance=s["clearance"], open_axis=s["open_axis"],
                         real_size=m["real_size"] or "", ldraw_library=m["ldraw_library"],
-                        main_body_only=m["main_body_only"],
+                        main_body_only=m["main_body_only"], allow_missing=m["allow_missing"],
                         lighten=t["pattern"] == "voronoi", reinforce=t["reinforce"],
                         cell_size=t["cell_size"], strut=t["strut"], extra_wall=t["extra_wall"],
                         pads=BASE["pads"]["enable"], gap=BASE["pads"]["gap"], mode=BASE["mode"],
                         **{k: BASE["stand"][k] for k in ("pitch", "roll", "yaw", "lift", "text", "shape", "theme",
-                                                         "style", "strap_slots", "tiles", "embed", "stable_angle", "friction")})
+                                                         "style", "strap_slots", "margin", "tiles", "embed", "stable_angle", "friction")})
             self.reply(200, ls.viewer_page(app=init).encode(), "text/html; charset=utf-8")
         elif self.path.startswith("/zip/") and urllib.parse.unquote(self.path[5:]) in ZIPS:
             self.reply(200, ZIPS[urllib.parse.unquote(self.path[5:])], "application/zip",
@@ -147,13 +174,13 @@ class Handler(BaseHTTPRequestHandler):
         if not self.local():
             return
         size = int(self.headers.get("Content-Length") or 0)
-        work = {"/generate": generate, "/preview": preview}.get(self.path)
+        work = {"/generate": generate, "/preview": preview, "/decor": decorate}.get(self.path)
         if not work or size > MAX_UPLOAD:
             self.close_connection = True
             return self.reply(413 if size > MAX_UPLOAD else 404, b"{}", "application/json")
         body = self.rfile.read(size)
         try:
-            q = json.loads(urllib.parse.unquote(self.headers["X-Options"]))
+            q = json.loads(urllib.parse.unquote(self.headers.get("X-Options") or "{}"))
             with BUSY:
                 out = work(q, body)
         except ls.UserError as e:

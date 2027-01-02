@@ -18,6 +18,7 @@ button:disabled{opacity:.55;cursor:wait}:focus-visible{outline:2px solid var(--g
 i{display:inline-block;width:10px;height:10px;border-radius:2px;margin-right:6px}[hidden]{display:none!important}
 .seg button{margin-top:0;padding:7px 2px;font-size:13px;background:var(--bg);color:var(--ink);border:1px solid var(--line);font-weight:400}.seg button.on{background:var(--go);color:#fff;border-color:var(--go)}
 .alt{background:none;color:var(--go);border:1px solid var(--go);margin-top:8px}
+.pal{display:grid;grid-template-columns:repeat(4,1fr);gap:5px;margin:8px 0}.pal button{margin:0;padding:6px 2px;font-size:12px;background:var(--bg);color:var(--ink);border:1px solid var(--line);font-weight:400}.pal button.on{background:var(--go);color:#fff}.tools{margin-top:6px}#one{border:1px solid var(--line);border-radius:5px;padding:8px;margin:8px 0}#deco select{margin-top:2px}#apply.dirty{background:#b45309}
 .plain{background:none;color:var(--go);padding:4px;margin-top:4px;font-weight:400}#boxinfo{font-size:13px;margin-top:8px;color:var(--dim);font-variant-numeric:tabular-nums}
 #band{position:absolute;border:2px solid var(--go);background:color-mix(in srgb,var(--go) 18%,transparent);pointer-events:none}
 #hint{position:absolute;inset:0;display:grid;place-items:center;color:var(--dim);pointer-events:none;padding:20px;text-align:center}
@@ -36,7 +37,7 @@ main.drop{outline:3px dashed var(--go);outline-offset:-10px}
  <div class="row"><label><span>嵌入 mm，0 自动</span><input id="embed" type="number" min="0" max="20" step="0.2"></label><label><span>目标倾斜角 °</span><input id="stable_angle" type="number" min="5" max="45"></label><label><span>摩擦系数</span><input id="friction" type="number" min="0.05" max="1" step="0.05"></label></div>
  <label><span>铭牌文字（可留空）</span><input id="text" maxlength="40"></label>
  <div class="row"><label><span>素面底板形状</span><select id="shape"><option value="rect">圆角矩形</option><option value="ellipse">椭圆</option></select></label></div>
- <label><span>底板拼接：auto、off 或 3x2</span><input id="tiles"></label>
+ <div class="row"><label><span>底板拼接：auto、off、3x2</span><input id="tiles"></label><label><span>四周加宽 mm</span><input id="margin" type="number" min="0" max="150" step="5"></label></div>
  <label class="chk"><input type="checkbox" id="strap_slots">加绑带槽（搬运用）</label>
 </div><div data-m="shell">
  <label><span>分块：auto、总块数或 2x1x1x1</span><input id="split"></label>
@@ -46,6 +47,7 @@ main.drop{outline:3px dashed var(--go);outline-offset:-10px}
  <label><span>实物最长边 mm（FBX、GLB 等建议填）</span><input id="real_size" type="number" min="0"></label>
  <label><span>LDraw 零件库路径（留空用内置）</span><input id="ldraw_library" placeholder="内置：ldraw 文件夹"></label>
  <label class="chk"><input type="checkbox" id="main_body_only">忽略旁边的人仔、铭牌</label>
+ <label class="chk"><input type="checkbox" id="allow_missing">跳过找不到的零件</label>
 <div data-m="shell">
  <label class="chk"><input type="checkbox" id="lighten">Voronoi 镂空减重</label>
  <label class="chk"><input type="checkbox" id="reinforce">自动加固细长突出件</label>
@@ -58,6 +60,20 @@ main.drop{outline:3px dashed var(--go);outline-offset:-10px}
 </div>
  <button id="go">生成</button><div id="msg" role="status"></div>
 </form>
+<div id="deco" hidden>
+ <h2>装饰底座</h2>
+ <div class="row"><select id="preset" aria-label="一键布置"><option value="">一键布置…</option><option value="garden">庭园：铁栏杆、路灯、树</option><option value="plaza">广场：石栏杆、长椅</option><option value="castle">城堡：石墙、石柱、旗</option><option value="base">基地：护栏、沙袋、木箱</option><option value="farm">乡野：木栅栏、松树</option></select></div>
+ <div class="row"><label><span>围栏样式</span><select id="fstyle"><option value="iron">铁艺栏杆</option><option value="wood">木栅栏</option><option value="wall">石墙</option><option value="balustrade">石柱栏杆</option><option value="rail">护栏</option></select></label><label><span>围栏高 mm</span><input id="fh" type="number" min="8" max="60" value="16"></label></div>
+ <div class="row seg"><button type="button" id="fring">沿边一圈围栏</button><button type="button" data-t="fence">自己画围栏</button></div>
+ <div class="pal" id="pal"></div>
+ <div id="tip" class="cap"></div>
+ <div id="one" hidden><b id="oname"></b>
+  <div class="row"><label id="orow"><span>旋转<b id="ov"></b></span><input type="range" id="orot" min="0" max="345" step="15"></label><label id="osow"><span>大小<b id="os"></b></span><input type="range" id="oscale" min="60" max="300" step="10"></label></div>
+  <div class="row seg"><button type="button" id="ocopy">复制</button><button type="button" id="odel">删除</button></div></div>
+ <div class="row seg tools"><button type="button" id="undo">撤销</button><button type="button" id="top">俯视</button><button type="button" id="dclear">清空</button></div>
+ <div class="row seg tools"><button type="button" id="dsave">保存布置</button><button type="button" id="dload">载入布置</button><input type="file" id="dfile" accept=".json" hidden></div>
+ <button type="button" id="apply">应用到 STL</button>
+</div>
 <div id="view" hidden>
  <a class="btn" id="dl" hidden>下载代打订单包 (.zip)</a>
  <a class="btn alt" id="fit" hidden>只下载试配件 (.zip)</a>
@@ -92,14 +108,16 @@ function polar(s){$('stab').hidden=!s;if(!s)return;const M=Math.max(30,Math.ceil
 let h='';for(let g=15;g<=M;g+=15)h+=`<circle r="${g/M*R}" fill="none" stroke="var(--line)"/><text x="3" y="${-g/M*R+10}">${g}°</text>`;
 h+=`<polygon points="${poly(s.nominal)}" fill="var(--go)" fill-opacity=".15"/><polygon points="${poly(s.safe)}" fill="var(--go)" fill-opacity=".25" stroke="var(--go)" stroke-width="2"/><circle r="${s.goal/M*R}" fill="none" stroke="var(--bad)" stroke-dasharray="4 3"/>`;
 for(const[t,x,y]of[['后',0,-96],['前',0,105],['左',-103,4],['右',103,4]])h+=`<text x="${x}" y="${y}">${t}</text>`;$('polar').innerHTML=h}
-function show(d,keep){polar(d.stability);const old=scene&&keep?{...cam}:null;if(scene)for(const g of[...scene.model,...scene.parts]){gl.deleteVertexArray(g.a);g.bs.forEach(b=>gl.deleteBuffer(b))}
+function show(d,keep){ED.onshow(d);polar(d.stability);const old=scene&&keep?{...cam}:null;if(scene)for(const g of[...scene.model,...scene.parts]){gl.deleteVertexArray(g.a);g.bs.forEach(b=>gl.deleteBuffer(b))}
 scene={...d,model:d.model.map(upload),parts:d.parts.map(upload)};cam.t=d.lo.map((v,i)=>(v+d.hi[i])/2);cam.r=Math.hypot(...d.lo.map((v,i)=>d.hi[i]-v))/2;cam.d=cam.r*2.5;if(old)cam={...old,t:cam.t,r:cam.r,d:cam.d};
 $('title').textContent=d.title;$('hint').hidden=true;$('view').hidden=!d.parts.length;const sd=d.kind=='stand';$('ttl').textContent=sd?'底座效果':'包裹效果';$('la').textContent=sd?'底座不透明度':'壳不透明度';$('le').textContent=sd?'取下模型':'拆开';$('l1').hidden=$('l2').hidden=sd;if(sd!==wasStand){$('alpha').value=sd?100:45;$('explode').value=0;wasStand=sd}const t=$('parts');t.textContent='';
 for(const p of d.parts){if(!p.grams&&d.kind=='stand')continue;const r=t.insertRow(),c=r.insertCell(),i=document.createElement('i');i.style.background=`rgb(${p.color})`;c.append(i,p.name);r.insertCell().textContent=p.size.join('×');r.insertCell().textContent=p.grams?p.grams+' g':''}
 $('sum').textContent=d.kind=='stand'?`20% 填充约 ${d.grams} g。${d.note}${d.warn.map(w=>'\n注意：'+w).join('')}`:`共 ${d.parts.length} 件，约 ${d.grams} g（不含支撑），与积木最小间隙约 ${d.gap} mm${d.pads?'（垫块处）':''}`;draw()}
 const sub=(a,b)=>a.map((v,i)=>v-b[i]),cross=(a,b)=>[a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0]],dot=(a,b)=>a[0]*b[0]+a[1]*b[1]+a[2]*b[2],norm=a=>{const l=Math.hypot(...a);return a.map(v=>v/l)};
 function basis(){const c=Math.cos(cam.el),f=[c*Math.cos(cam.az),c*Math.sin(cam.az),Math.sin(cam.el)],x=norm([-f[1],f[0],0]);return{f,x,y:cross(f,x)}}
-let box=[0,1,0,1,0,1],sel=null,lines=null;let queued=0,wasStand=false;function draw(){if(!queued){queued=1;requestAnimationFrame(paint)}}
+let box=[0,1,0,1,0,1],sel=null,lines=null;function segs(V,c){if(!lines){lines={a:gl.createVertexArray(),b:gl.createBuffer()};gl.bindVertexArray(lines.a);gl.bindBuffer(gl.ARRAY_BUFFER,lines.b);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0)}
+gl.bindVertexArray(lines.a);gl.bindBuffer(gl.ARRAY_BUFFER,lines.b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(V),gl.DYNAMIC_DRAW);gl.uniform3f(U.lo,0,0,0);gl.uniform1f(U.s,1);gl.uniform3f(U.off,0,0,0);gl.uniform4f(U.clip,0,0,0,1e9);gl.uniform4f(U.col,...c,3);gl.disable(gl.DEPTH_TEST);gl.drawArrays(gl.LINES,0,V.length/3);gl.enable(gl.DEPTH_TEST)}
+let queued=0,wasStand=false;function draw(){if(!queued){queued=1;requestAnimationFrame(paint)}}
 function paint(){queued=0;$('o1').textContent=$('alpha').value+'%';$('o2').textContent=$('explode').value+'%';$('o3').textContent=$('cut').value==100?'关':$('cut').value+'%';if(!gl||!scene)return;
 const k=Math.min(devicePixelRatio||1,2),W=cv.clientWidth*k|0,H=cv.clientHeight*k|0;if(cv.width!=W||cv.height!=H){cv.width=W;cv.height=H}gl.viewport(0,0,W,H);gl.clearColor(0,0,0,0);gl.depthMask(true);gl.colorMask(true,true,true,true);gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
 const{f,x,y}=basis(),e=cam.t.map((v,i)=>v+f[i]*cam.d),n=Math.max(cam.d-cam.r*3.5,cam.d*.02),F=cam.d+cam.r*4,q=1/Math.tan(.35),a=W/H,z=(F+n)/(n-F),zz=2*F*n/(n-F),A=a<1?q:q/a,B=a<1?q*a:q;
@@ -108,12 +126,12 @@ gl.uniformMatrix4fv(U.m,false,m);gl.uniform3fv(U.eye,e);gl.uniform3fv(U.lo,scene
 const ax=+$('cutaxis').value,cp=[0,0,0,1e9],ct=$('cut').value/100;if(ct<1){cp[ax]=1;cp[3]=scene.lo[ax]+(scene.hi[ax]-scene.lo[ax])*ct}
 const X=$('explode').value/100,al=$('alpha').value/100,go=(g,o,c,l)=>{gl.uniform3fv(U.off,o);gl.uniform4f(U.col,g.color[0]/255,g.color[1]/255,g.color[2]/255,c);gl.uniform4fv(U.clip,l);gl.bindVertexArray(g.a);gl.drawElements(gl.TRIANGLES,g.n,gl.UNSIGNED_INT,0)};
 gl.disable(gl.BLEND);gl.depthFunc(gl.LESS);if($('s0').checked)scene.model.forEach(g=>go(g.hot&&$('hot').checked?{...g,color:[230,30,60]}:g,[0,0,0],2,[0,0,0,1e9]));
-const P=scene.parts.filter(p=>$(p.side=='upper'?'s1':'s2').checked),all=c=>P.forEach(p=>go(p,p.offset.map(v=>v*X),c,cp));
+const P=scene.parts.filter(p=>!(ED.live(X)&&/(^|_)(deco|plant)$/.test(p.name))&&$(p.side=='upper'?'s1':'s2').checked),all=c=>P.forEach(p=>go(p,p.offset.map(v=>v*X),c,cp));
 if(al>=1)all(1);else if(al>0){gl.colorMask(false,false,false,false);all(1);gl.colorMask(true,true,true,true);gl.depthFunc(gl.EQUAL);gl.enable(gl.BLEND);all(al)}
 if(APP&&box.some((v,i)=>v!=i%2)){gl.depthFunc(gl.LEQUAL);gl.disable(gl.BLEND);const b=box.map((v,i)=>{const k=i>>1;return scene.mlo[k]+(scene.mhi[k]-scene.mlo[k])*v}),V=[];
 for(let k=0;k<3;k++)for(const p of[0,1])for(const q of[0,1])for(const s of[0,1]){const w=[0,0,0];w[k]=b[k*2+s];const u=(k+1)%3,t=(k+2)%3;w[u]=b[u*2+p];w[t]=b[t*2+q];V.push(...w)}
-if(!lines){lines={a:gl.createVertexArray(),b:gl.createBuffer()};gl.bindVertexArray(lines.a);gl.bindBuffer(gl.ARRAY_BUFFER,lines.b);gl.enableVertexAttribArray(0);gl.vertexAttribPointer(0,3,gl.FLOAT,false,0,0)}
-gl.bindVertexArray(lines.a);gl.bindBuffer(gl.ARRAY_BUFFER,lines.b);gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(V),gl.DYNAMIC_DRAW);gl.uniform3f(U.lo,0,0,0);gl.uniform1f(U.s,1);gl.uniform3f(U.off,0,0,0);gl.uniform4f(U.clip,0,0,0,1e9);gl.uniform4f(U.col,.12,.45,.95,3);gl.disable(gl.DEPTH_TEST);gl.drawArrays(gl.LINES,0,24);gl.enable(gl.DEPTH_TEST)}}
+segs(V,[.12,.45,.95])}
+ED.paint(go,X)}
 for(const i of['alpha','explode','cut','cutaxis','s0','s1','s2','hot'])$(i).addEventListener('input',draw);addEventListener('resize',draw);
 const band=$('band');let start=null;
 function toWorld(cx,cy){const r=cv.getBoundingClientRect(),{x,y}=basis(),q=1/Math.tan(.35),a=r.width/r.height,A=a<1?q:q/a,B=a<1?q*a:q,X=((cx-r.left)/r.width*2-1)*cam.d/A,Y=(1-(cy-r.top)/r.height*2)*cam.d/B;return cam.t.map((v,i)=>v+x[i]*X+y[i]*Y)}
@@ -121,20 +139,73 @@ function pick(v){sel=v;document.querySelectorAll('.seg button').forEach(b=>b.cla
 function info(){if(!scene)return;const S=[0,1,2].map(k=>scene.mhi[k]-scene.mlo[k]);$('boxinfo').textContent=box.every((v,i)=>v==i%2)?'包裹整个模型。点上面的视图，再在画面上拖出矩形。':['X','Y','Z'].map((n,k)=>`${n} ${(box[k*2]*S[k]).toFixed(0)}–${(box[k*2+1]*S[k]).toFixed(0)}`).join('，')+' mm'}
 document.querySelectorAll('.seg button').forEach(b=>b.onclick=()=>{if(scene)pick(sel===+b.dataset.v?null:+b.dataset.v)});$('boxall').onclick=()=>{box=[0,1,0,1,0,1];pick(null);info()};
 function bandAt(e){const r=cv.getBoundingClientRect(),[a,b]=start;Object.assign(band.style,{left:Math.min(a,e.clientX)-r.left+'px',top:Math.min(b,e.clientY)-r.top+'px',width:Math.abs(e.clientX-a)+'px',height:Math.abs(e.clientY-b)+'px'})}
-const ptr=new Map();cv.onpointerdown=e=>{if(sel!==null&&e.button==0){cv.setPointerCapture(e.pointerId);start=[e.clientX,e.clientY];bandAt(e);band.hidden=false;return}cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY])};cv.onpointercancel=e=>{ptr.delete(e.pointerId);start=null;band.hidden=true};cv.onpointerup=e=>{ptr.delete(e.pointerId);if(!start)return;const s=start;start=null;band.hidden=true;if(Math.abs(e.clientX-s[0])<8||Math.abs(e.clientY-s[1])<8)return;
+const ptr=new Map();cv.onpointerdown=e=>{if(ED.down(e))return;if(sel!==null&&e.button==0){cv.setPointerCapture(e.pointerId);start=[e.clientX,e.clientY];bandAt(e);band.hidden=false;return}cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY])};cv.onpointercancel=e=>{ptr.delete(e.pointerId);start=null;band.hidden=true};cv.onpointerup=e=>{if(ED.up(e))return;ptr.delete(e.pointerId);if(!start)return;const s=start;start=null;band.hidden=true;if(Math.abs(e.clientX-s[0])<8||Math.abs(e.clientY-s[1])<8)return;
 const a=toWorld(...s),b=toWorld(e.clientX,e.clientY),n=[...box];for(let k=0;k<3;k++)if(k!=sel){const L=scene.mlo[k],S=scene.mhi[k]-L,f=v=>Math.min(1,Math.max(0,(v-L)/S)),p=f(Math.min(a[k],b[k])),q=f(Math.max(a[k],b[k]));if(q-p<.01){$('msg').className='bad';$('msg').textContent='框没有选中模型，请重新拖';return}n[k*2]=p;n[k*2+1]=q}
 box=n;info();draw()};
-cv.onpointermove=e=>{if(start){bandAt(e);return}const o=ptr.get(e.pointerId);if(!o)return;const dx=e.clientX-o[0],dy=e.clientY-o[1];if(ptr.size==2){const h=[...ptr].find(v=>v[0]!=e.pointerId)[1],D=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);cam.d*=D(o,h)/Math.max(D([e.clientX,e.clientY],h),1)}
+cv.onpointermove=e=>{if(ED.move(e))return;if(start){bandAt(e);return}const o=ptr.get(e.pointerId);if(!o)return;const dx=e.clientX-o[0],dy=e.clientY-o[1];if(ptr.size==2){const h=[...ptr].find(v=>v[0]!=e.pointerId)[1],D=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);cam.d*=D(o,h)/Math.max(D([e.clientX,e.clientY],h),1)}
 else if(e.buttons&2||e.shiftKey){const{x,y}=basis(),s=cam.d*.73/cv.clientHeight;cam.t=cam.t.map((v,i)=>v-x[i]*dx*s+y[i]*dy*s)}else{cam.az-=dx*.008;cam.el=Math.max(-1.5,Math.min(1.5,cam.el+dy*.008))}ptr.set(e.pointerId,[e.clientX,e.clientY]);draw()};
 cv.oncontextmenu=e=>e.preventDefault();cv.addEventListener('wheel',e=>{e.preventDefault();cam.d=Math.max(cam.r*.3,Math.min(cam.r*12,cam.d*Math.exp(e.deltaY*.001)));draw()},{passive:false});
+const NAMES={tree:'树',pine:'松树',hedge:'绿篱',lamp:'路灯',pillar:'石柱',flag:'旗杆',bench:'长椅',fountain:'喷泉',arch:'拱门',steps:'台阶',sign:'说明牌',crate:'木箱',sandbag:'沙袋',cone:'锥桶',rock:'石头'};
+const ED={items:[],mesh:[],hist:[],cur:-1,tool:null,draft:[],drag:null,at:null,seq:0,edit:null,room:null,applying:false,
+live(X){return APP&&this.edit&&X==0},
+onshow(d){this.edit=d.edit||null;this.room=d.edit?new Uint8Array(bytes(d.edit.room)):null;$('deco').hidden=!(APP&&d.edit);if(d.edit)this.sync();this.ui()},
+reset(){this.items=[];this.hist=[];this.cur=-1;this.tool=null;this.draft=[];this.dirty(false)},
+applied(){this.applying=false;this.dirty(false)},
+dirty(b){$('apply').classList.toggle('dirty',b);$('apply').textContent=b?'应用到 STL（有改动）':'应用到 STL'},
+push(){this.hist.push(JSON.stringify(this.items));if(this.hist.length>60)this.hist.shift()},
+change(){this.dirty(true);this.ui();return this.sync()},
+free(m){if(m&&m.a){gl.deleteVertexArray(m.a);m.bs.forEach(b=>gl.deleteBuffer(b))}},
+async sync(){const n=++this.seq;if(!this.edit||!gl)return;let j;try{const r=await fetch('/decor',{method:'POST',body:JSON.stringify({top:this.edit.top,items:this.items})});j=await r.json()}catch(e){j={error:'连接不上本地程序'}}
+if(n!=this.seq)return;if(j.error){this.say(j.error);return}this.mesh.forEach(m=>this.free(m));this.mesh=j.items.map(upload);this.ui();draw()},
+space(x,y){const e=this.edit,i=Math.round((x-e.lo[0])/e.step),k=Math.round((y-e.lo[1])/e.step);return i<0||k<0||i>=e.n[0]||k>=e.n[1]?0:this.room[i*e.n[1]+k]},
+fits(i,dx=0,dy=0){const d=this.items[i],m=this.mesh[i];if(!m||!d)return true;if(d.type=='fence'){let a=0,b=0;const P=d.closed?[...d.pts,d.pts[0]]:d.pts;for(let k=1;k<P.length;k++){const p=P[k-1],q=P[k],L=Math.hypot(q[0]-p[0],q[1]-p[1]);for(let t=0;t<=L;t+=3){b++;if(this.space(p[0]+(q[0]-p[0])*t/L+dx,p[1]+(q[1]-p[1])*t/L+dy)>=d.h)a++}}return a>=.75*b}
+const H=m.hull,X=H.map(p=>p[0]),Y=H.map(p=>p[1]),s=this.edit.step;for(let x=Math.min(...X);x<=Math.max(...X);x+=s)for(let y=Math.min(...Y);y<=Math.max(...Y);y+=s)if(inside(H,x,y)&&this.space(x+dx,y+dy)<m.high)return false;return H.every(p=>this.space(p[0]+dx,p[1]+dy)>0)},
+paint(go,X){if(!this.live(X))return;gl.disable(gl.BLEND);gl.depthFunc(gl.LESS);gl.depthMask(true);this.mesh.forEach((m,i)=>{gl.uniform3fv(U.lo,m.qlo);gl.uniform1f(U.s,m.qs);const o=this.drag&&this.drag.i==i?[...this.drag.d,0]:[0,0,0];go(this.fits(i,o[0],o[1])?m:{...m,color:[215,40,50]},o,1,[0,0,0,1e9])});
+const z=this.edit.top+.6,V=[],ln=(p,q,o=[0,0])=>V.push(p[0]+o[0],p[1]+o[1],z,q[0]+o[0],q[1]+o[1],z),d=this.items[this.cur];if(d){const o=this.drag?this.drag.d:[0,0],P=d.type=='fence'?d.pts:(this.mesh[this.cur]||{}).hull||[];for(let k=0;k<P.length;k++)if(k||d.type!='fence'||d.closed)ln(P[(k||P.length)-1],P[k],o)}
+if(V.length)segs(V,[.95,.55,.1]);V.length=0;const D=this.at&&this.tool=='fence'?[...this.draft,this.at]:this.draft;for(let k=1;k<D.length;k++)ln(D[k-1],D[k]);if(this.at&&this.tool){const[x,y]=this.at;ln([x-5,y],[x+5,y]);ln([x,y-5],[x,y+5])}if(V.length)segs(V,[.12,.45,.95])},
+ray(e){const r=cv.getBoundingClientRect(),{f,x,y}=basis(),q=1/Math.tan(.35),a=r.width/r.height,A=a<1?q:q/a,B=a<1?q*a:q,X=((e.clientX-r.left)/r.width*2-1)/A,Y=(1-(e.clientY-r.top)/r.height*2)/B;return{o:cam.t.map((v,i)=>v+f[i]*cam.d),d:f.map((v,i)=>-v+x[i]*X+y[i]*Y)}},
+hit(e,z){const{o,d}=this.ray(e),t=(z-o[2])/d[2];return t>0&&Math.abs(d[2])>1e-3?[o[0]+d[0]*t,o[1]+d[1]*t]:null},
+snap(p,e){const s=e.altKey?.5:2.5;return p.map(v=>Math.round(v/s)*s)},
+find(e){let best=-1,far=1e9;this.mesh.forEach((m,i)=>{const d=this.items[i];if(!d)return;for(let h=0;h<=m.high;h+=3){const p=this.hit(e,this.edit.top+h);if(!p)return;const P=d.closed?[...d.pts,d.pts[0]]:d.pts,ok=d.type=='fence'?P.some((q,k)=>k&&near(P[k-1],q,p)<3.5):inside(m.hull,p[0],p[1]);if(ok){const o=this.ray(e).o,g=Math.hypot(o[0]-p[0],o[1]-p[1],o[2]-h);if(g<far){far=g;best=i}return}}});return best},
+on(){return APP&&this.edit&&sel===null&&!$('deco').hidden&&$('explode').value==0},
+down(e){if(!this.on()||e.button||e.shiftKey)return false;const p=this.hit(e,this.edit.top);if(this.tool){if(!p)return true;const q=this.snap(p,e);if(this.tool=='fence'){const a=this.draft[0];if(this.draft.length>2&&Math.hypot(a[0]-p[0],a[1]-p[1])<7){this.finish(true);return true}const l=this.draft[this.draft.length-1];if(l&&Math.hypot(l[0]-q[0],l[1]-q[1])<4){this.finish(false);return true}this.draft.push(q);this.ui();draw()}else{this.push();this.items.push({type:this.tool,x:q[0],y:q[1],r:this.last?.r||0,s:this.last?.s||1});this.cur=this.items.length-1;this.change()}return true}
+const i=this.find(e);if(i<0){if(this.cur>=0){this.cur=-1;this.ui();draw()}return false}this.cur=i;cv.setPointerCapture(e.pointerId);this.drag={i,p,d:[0,0],h:this.edit.top};this.ui();draw();return true},
+move(e){if(!this.on())return false;if(this.drag){const p=this.hit(e,this.drag.h);if(p&&this.drag.p){this.drag.d=this.snap([p[0]-this.drag.p[0],p[1]-this.drag.p[1]],e);draw()}return true}if(this.tool){const p=this.hit(e,this.edit.top);this.at=p?this.snap(p,e):null;draw();return !e.buttons}return false},
+up(e){if(!this.drag)return false;const{i,d}=this.drag;if(d[0]||d[1]){this.push();const t=this.items[i];if(t.type=='fence')t.pts=t.pts.map(p=>[p[0]+d[0],p[1]+d[1]]);else{t.x+=d[0];t.y+=d[1]}const m=this.mesh[i];m.qlo=[m.qlo[0]+d[0],m.qlo[1]+d[1],m.qlo[2]];m.hull=m.hull.map(p=>[p[0]+d[0],p[1]+d[1]]);this.dirty(true)}this.drag=null;this.ui();draw();return true},
+finish(closed){if(this.draft.length>1){this.push();this.items.push({type:'fence',style:$('fstyle').value,h:+$('fh').value||16,closed,pts:this.draft});this.cur=this.items.length-1;this.draft=[];this.pick(null);this.change()}else this.pick(null)},
+pick(t){this.tool=this.tool==t?null:t;this.draft=[];this.at=null;if(this.tool)this.cur=-1;this.ui();draw()},
+say(t){this.note=t;this.ui();this.note=null},
+ui(){if(!APP)return;document.querySelectorAll('#deco [data-t]').forEach(b=>b.classList.toggle('on',b.dataset.t===this.tool));cv.style.cursor=this.tool?'crosshair':'grab';const d=this.items[this.cur],bad=this.items.filter((_,i)=>!this.fits(i)).length;
+$('tip').textContent=this.note||(this.tool=='fence'?(this.draft.length?'继续点下一个点；点回起点闭合，按 Enter 或在原地再点一下结束':'在底座上依次点出围栏的拐点'):this.tool?`在底座上点击放置${NAMES[this.tool]}，按 Esc 结束`:this.items.length?`共 ${this.items.length} 件${bad?`，${bad} 件标红的会碰到模型、铭牌或边缘，生成时会跳过`:''}。点选可拖动，按 Delete 删除。`:'选一件后在底座上点击放置；拖动空白处旋转视角。');
+$('one').hidden=!d;if(d){const f=d.type=='fence';$('oname').textContent=f?'围栏':NAMES[d.type];$('orow').hidden=$('osow').hidden=f;if(!f){$('orot').value=((d.r%360)+360)%360;$('ov').textContent=d.r+'°';$('oscale').value=d.s*100;$('os').textContent=Math.round(d.s*100)+'%'}}},
+set(k,val){const d=this.items[this.cur];if(!d)return;this.push();d[k]=val;this.last={r:d.r,s:d.s};this.change()},
+remove(){if(this.cur<0)return;this.push();this.items.splice(this.cur,1);this.cur=-1;this.change()},
+undo(){if(this.hist.length){this.items=JSON.parse(this.hist.pop());this.cur=-1;this.change()}},
+ring(style,h){const R=this.edit.ring,out=[];let run=[],all=true;const end=()=>{run=run.slice(2,-2);if(run.length>1){const P=[run[0]];for(let i=1;i<run.length-1;i++)if(run[i].v)P.push(run[i]);P.push(run[run.length-1]);let L=0;for(let i=1;i<P.length;i++)L+=Math.hypot(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]);if(L>14)out.push({type:'fence',style,h,closed:false,pts:P.map(p=>[p[0],p[1]])})}run=[]};
+const ok=(x,y)=>[[0,0],[2.4,0],[-2.4,0],[0,2.4],[0,-2.4]].every(([a,b])=>this.space(x+a,y+b)>=h);
+const S=[];for(let i=0;i<R.length;i++){const a=R[i],b=R[(i+1)%R.length],L=Math.hypot(b[0]-a[0],b[1]-a[1]),n=Math.max(1,Math.round(L/2.5));for(let k=0;k<n;k++){const p=[a[0]+(b[0]-a[0])*k/n,a[1]+(b[1]-a[1])*k/n];p.v=!k;p.ok=ok(...p);p.n=[-(b[1]-a[1])/L,(b[0]-a[0])/L];S.push(p)}}
+all=S.every(p=>p.ok);if(all)return[[{type:'fence',style,h,closed:true,pts:R}],S];const s0=S.findIndex(p=>!p.ok);for(let i=1;i<=S.length;i++){const p=S[(s0+i)%S.length];if(p.ok)run.push(p);else end()}end();return[out,S]},
+preset(k){const[style,h,gap,kinds]={garden:['iron',16,34,['lamp','hedge','tree','hedge']],plaza:['balustrade',16,46,['lamp','bench','hedge','bench']],castle:['wall',18,70,['pillar','flag']],base:['rail',16,42,['crate','sandbag','cone','sandbag']],farm:['wood',14,38,['pine','rock','tree','hedge']]}[k];this.push();const[F,S]=this.ring(style,h);if(!F.length){this.hist.pop();this.say('四周空位太窄，放不下围栏。把上面的“四周加宽”设为 30 左右，重新生成后再试。');return}
+const R={lamp:[6,50],hedge:[13,11],tree:[10,33],bench:[13,15],pillar:[8,32],flag:[6,77],crate:[9,13],sandbag:[18,13],cone:[7,15],pine:[10,39],rock:[9,8]},put=[];let walk=gap/2,n=0;for(let i=0;i<S.length;i++){const p=S[i],q=S[(i+1)%S.length];walk+=Math.hypot(q[0]-p[0],q[1]-p[1]);if(walk<gap)continue;const t=kinds[n%kinds.length],[r,hh]=R[t],long=['hedge','bench','sandbag'].includes(t),dd=7+(long?6:Math.min(r,11)),x=p[0]+p.n[0]*dd,y=p[1]+p.n[1]*dd,tx=p.n[1],ty=-p.n[0];let good=p.ok;for(let a=0;a<12&&good;a++){const c=Math.cos(a*Math.PI/6),s=Math.sin(a*Math.PI/6),w=long?6:r;good=this.space(x+tx*c*r+p.n[0]*s*w,y+ty*c*r+p.n[1]*s*w)>=hh}good=good&&put.every(o=>Math.hypot(o.x-x,o.y-y)>r+o.q+2);if(good){let a=Math.round(Math.atan2(ty,tx)*180/Math.PI);if(t=='bench')a+=180;put.push({type:t,x:Math.round(x*2)/2,y:Math.round(y*2)/2,r:((a%360)+360)%360,s:1,q:r});walk=0;n++}}
+this.items=[...F,...put.map(({q,...o})=>o)];this.cur=-1;this.change();if(!put.length)this.say('只放下了围栏。想加路灯、树等摆件，把“四周加宽”设为 30 左右再生成。')}};
+function inside(P,x,y){let c=false;for(let i=0,j=P.length-1;i<P.length;j=i++)if((P[i][1]>y)!=(P[j][1]>y)&&x<(P[j][0]-P[i][0])*(y-P[i][1])/(P[j][1]-P[i][1])+P[i][0])c=!c;return c}
+function near(a,b,p){const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy||1)));return Math.hypot(a[0]+dx*t-p[0],a[1]+dy*t-p[1])}
+if(APP){for(const[k,n]of Object.entries(NAMES)){const b=document.createElement('button');b.type='button';b.dataset.t=k;b.textContent=n;$('pal').append(b)}
+document.querySelectorAll('#deco [data-t]').forEach(b=>b.onclick=()=>ED.pick(b.dataset.t));
+$('preset').onchange=e=>{if(e.target.value)ED.preset(e.target.value);e.target.value=''};$('fring').onclick=()=>{const[F]=ED.ring($('fstyle').value,+$('fh').value||16);if(!F.length){ED.say('四周空位太窄，放不下围栏。把“四周加宽”设为 15 以上，重新生成后再试。');return}ED.push();ED.items.push(...F);ED.change()};
+$('orot').onchange=e=>ED.set('r',+e.target.value);$('oscale').onchange=e=>ED.set('s',e.target.value/100);$('odel').onclick=()=>ED.remove();$('ocopy').onclick=()=>{const d=ED.items[ED.cur];if(!d)return;ED.push();const c=JSON.parse(JSON.stringify(d));if(c.pts)c.pts=c.pts.map(p=>[p[0]+15,p[1]+15]);else c.x+=20;ED.items.push(c);ED.cur=ED.items.length-1;ED.change()};
+$('undo').onclick=()=>ED.undo();$('dclear').onclick=()=>{if(ED.items.length){ED.push();ED.items=[];ED.cur=-1;ED.change()}};$('top').onclick=()=>{cam.el=1.5;cam.az=-Math.PI/2;if(ED.edit){cam.t[0]=ED.edit.lo[0]+ED.edit.n[0]*ED.edit.step/2;cam.t[1]=ED.edit.lo[1]+ED.edit.n[1]*ED.edit.step/2;cam.t[2]=ED.edit.top;cam.d=Math.max(...ED.edit.n)*ED.edit.step*1.9}$('s0').checked=false;draw()};
+$('dsave').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(ED.items)],{type:'application/json'}));a.download='底座布置.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1e3)};$('dload').onclick=()=>$('dfile').click();$('dfile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const j=JSON.parse(await f.text());if(!Array.isArray(j))throw 0;ED.push();ED.items=j;ED.cur=-1;ED.change()}catch{ED.say('这个文件不是装饰布置')}};
+$('apply').onclick=()=>{ED.applying=true;$('form').requestSubmit()};
+addEventListener('keydown',e=>{if(!ED.on()||/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)&&document.activeElement.type!='range'&&document.activeElement.type!='checkbox')return;if(e.key=='Escape')ED.pick(null);else if(e.key=='Enter'&&ED.tool=='fence'){e.preventDefault();ED.finish(false)}else if(e.key=='Delete'||e.key=='Backspace'){e.preventDefault();ED.remove()}else if(e.key=='r'||e.key=='R'){const d=ED.items[ED.cur];if(d&&d.type!='fence')ED.set('r',(d.r+15)%360)}else if((e.ctrlKey||e.metaKey)&&e.key=='z'){e.preventDefault();ED.undo()}})}
 if(APP){$('form').hidden=false;for(const[k,v]of Object.entries(APP)){const e=$(k);if(e.type=='checkbox')e.checked=v;else e.value=v}
 const md=()=>{document.querySelectorAll('[data-m]').forEach(e=>e.hidden=e.dataset.m!=$('mode').value);if($('mode').value=='stand'&&sel!==null)pick(null)};$('mode').onchange=()=>{md();if($('file').files[0])preview()};md();const st=$('stage');st.ondragover=e=>{e.preventDefault();st.classList.add('drop')};st.ondragleave=()=>st.classList.remove('drop');st.ondrop=e=>{e.preventDefault();st.classList.remove('drop');if(e.dataTransfer.files.length){$('file').files=e.dataTransfer.files;preview()}};
 async function send(url,wait){const f=$('file').files[0],M=$('msg');M.className='';if(!f){M.className='bad';M.textContent='请先选择模型文件';return}
-const q={name:f.name,box};for(const k of Object.keys(APP))q[k]=$(k).type=='checkbox'?$(k).checked:$(k).value;$('go').disabled=true;M.textContent=wait;
+const q={name:f.name,box,decor:ED.items};for(const k of Object.keys(APP))q[k]=$(k).type=='checkbox'?$(k).checked:$(k).value;$('go').disabled=true;M.textContent=wait;
 try{const r=await fetch(url,{method:'POST',headers:{'X-Options':encodeURIComponent(JSON.stringify(q))},body:f}),j=await r.json();if(j.error){M.className='bad';M.textContent=j.error}else{M.textContent=j.log;return j}}
 catch(x){M.className='bad';M.textContent='连接不上本地程序，请确认 app.py 还在运行。('+x.message+')'}finally{$('go').disabled=false}}
-async function preview(){box=[0,1,0,1,0,1];const j=await send('/preview','正在读取模型…');if(j){pick(null);show(j.data);info();$('dl').hidden=$('fit').hidden=true}}
-$('file').onchange=preview;for(const k of['main_body_only','real_size','ldraw_library'])$(k).onchange=()=>{if($('file').files[0])preview()};
-$('form').onsubmit=async e=>{e.preventDefault();const j=await send('/generate','正在计算，大型套装可能要几分钟…');if(j){pick(null);show(j.data,$('mode').value=='shell');info();$('dl').href=j.zip;$('dl').hidden=false;$('fit').href=j.fit;$('fit').hidden=false}}}
+async function preview(){ED.reset();box=[0,1,0,1,0,1];const j=await send('/preview','正在读取模型…');if(j){pick(null);show(j.data);info();$('dl').hidden=$('fit').hidden=true}}
+$('file').onchange=preview;for(const k of['main_body_only','allow_missing','real_size','ldraw_library'])$(k).onchange=()=>{if($('file').files[0])preview()};
+$('form').onsubmit=async e=>{e.preventDefault();const j=await send('/generate','正在计算，大型套装可能要几分钟…');if(j){pick(null);show(j.data,$('mode').value=='shell'||ED.applying);ED.applied();info();$('dl').href=j.zip;$('dl').hidden=false;$('fit').href=j.fit;$('fit').hidden=false}}}
 if(DATA&&gl)show(DATA);
 </script></body></html>

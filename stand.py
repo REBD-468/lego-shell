@@ -16,10 +16,12 @@ from pathlib import Path
 
 import numpy as np
 import trimesh
-from manifold3d import CrossSection, Manifold, OpType
-from scipy.ndimage import binary_dilation, binary_opening, distance_transform_edt, grey_closing, grey_erosion, grey_opening, label
+from manifold3d import CrossSection, JoinType, Manifold, OpType
+from scipy.ndimage import (binary_dilation, binary_opening, distance_transform_edt, grey_closing, grey_erosion,
+                           grey_opening, label, minimum_filter)
 from scipy.spatial import ConvexHull, QhullError, cKDTree
 
+import decor
 import lighten
 import order
 import split
@@ -424,25 +426,15 @@ def tile_spec(ls, text):
     return int(m[1]), int(m[2])
 
 
-def run(cfg, ls, usable, loaded=None):
+LATE = {"text", "text_height", "font", "decor", "margin", "strap_slots", "shape", "key_gap"}   # 不影响支撑分析的设置
+SOLVED = {}
+
+
+def solve(ls, cfg, usable, pts, tiling):
+    """选支撑方式和嵌入深度（最费时的一步）。"""
     global RES
     S = cfg["stand"]
-    tiling = tile_spec(ls, S["tiles"])
     pitch, roll, yaw = (float(S[k]) for k in ("pitch", "roll", "yaw"))
-    if abs(pitch) > 45 or abs(roll) > 30:
-        raise ls.UserError("抬头角度最多 45 度，侧倾最多 30 度")
-    if not 5 <= S["lift"] <= 200:
-        raise ls.UserError("离台高度要在 5 到 200 mm 之间")
-    if S["shape"] not in ("rect", "ellipse") or S["style"] not in STYLES:
-        raise ls.UserError(f"stand.shape 只能是 rect 或 ellipse，stand.style 只能是 {'、'.join(sorted(STYLES))}")
-    if S["theme"] not in themes.NAMES:
-        raise ls.UserError(f"stand.theme 只能是 {'、'.join(themes.NAMES)}")
-    path, pts, (tris, rgb) = loaded or ls.load(cfg)
-    mid = (pts.min(0) + pts.max(0)) / 2
-    pts, tris = pts - mid, tris - mid
-    size = np.ptp(pts, axis=0)
-    print(f"        {size[0]:.0f} x {size[1]:.0f} x {size[2]:.0f} mm")
-
     R = rotation(pitch, roll, yaw).astype(np.float32)
     T0 = max(float(S["thickness"]), themes.THICKNESS.get(S["theme"], 5.0 if S["theme"] != "plain" else 0))
     fragile = lighten.Fragile(pts, cfg["lighten"]["fragile_thickness"], cfg["lighten"]["fragile_reach"])
@@ -452,7 +444,9 @@ def run(cfg, ls, usable, loaded=None):
     span = np.ptp(turned[:, :2], axis=0)
     RES = 0.8 if span.prod() > 2.2e5 else 0.5
     scene_size = span * float(S["scene_scale"]) if S["theme"] != "plain" else span * float(S["base_scale"])
+    expect = False
     if tiling != "off" and (tiling != "auto" or not ls.fits((*(scene_size + 10), 1), usable)):
+        expect = True
         T0 = max(T0, 6.0)                                         # 拼接时底面要开榫槽，底板加厚
     floor = turned[:, 2].min()
 
@@ -468,7 +462,10 @@ def run(cfg, ls, usable, loaded=None):
 
     def attempt(style, depth, choice=0):
         """按给定支撑方式和嵌入深度做一版支撑，并分析稳定性。做不出来时返回 None。"""
-        base = max(T0, depth + 2.4) if style == "parked" else T0
+        base = T0
+        if style == "parked":                                     # 整片平底要拼接时，坑底留够榫槽的厚度
+            broad = expect and (under0.env < depth).sum() * RES * RES > 0.35 * span.prod()
+            base = max(T0, depth + (split.POCKET + 1.8 if broad else 2.4))
         rise = base - depth if style == "parked" else base + float(S["lift"])
         under, com = under0.moved(rise), R @ com0 + shift0 + [0, 0, rise]
         got = dict(style=style, depth=depth, T=base, rise=rise, under=under, com=com, claws=[], plan=None, feet=[])
@@ -550,6 +547,43 @@ def run(cfg, ls, usable, loaded=None):
         best, tries = deepen(want_style if want_style != "parked" else "auto")
         if best is None:
             raise ls.UserError("支架被模型挡断了，请提高离台高度或减小倾角。")
+    return R, fragile, com0, doubt, turned, shift0, best, tries
+
+
+def run(cfg, ls, usable, loaded=None):
+    global RES, HEAD
+    S = cfg["stand"]
+    tiling = tile_spec(ls, S["tiles"])
+    pitch, roll, yaw = (float(S[k]) for k in ("pitch", "roll", "yaw"))
+    if abs(pitch) > 45 or abs(roll) > 30:
+        raise ls.UserError("抬头角度最多 45 度，侧倾最多 30 度")
+    if not 5 <= S["lift"] <= 200:
+        raise ls.UserError("离台高度要在 5 到 200 mm 之间")
+    if S["shape"] not in ("rect", "ellipse") or S["style"] not in STYLES:
+        raise ls.UserError(f"stand.shape 只能是 rect 或 ellipse，stand.style 只能是 {'、'.join(sorted(STYLES))}")
+    if S["theme"] not in themes.NAMES:
+        raise ls.UserError(f"stand.theme 只能是 {'、'.join(themes.NAMES)}")
+    try:
+        wanted = decor.parse(S["decor"])
+    except decor.DecorError as e:
+        raise ls.UserError(str(e))
+    if not 0 <= float(S["margin"]) <= 150:
+        raise ls.UserError("四周加宽要在 0 到 150 mm 之间")
+    path, pts0, (tris, rgb) = loaded or ls.load(cfg)
+    pts = pts0
+    mid = (pts.min(0) + pts.max(0)) / 2
+    pts, tris = pts - mid, tris - mid
+    size = np.ptp(pts, axis=0)
+    print(f"        {size[0]:.0f} x {size[1]:.0f} x {size[2]:.0f} mm")
+
+    key = (id(pts0), tiling, tuple(usable), repr({k: S[k] for k in sorted(S) if k not in LATE}),
+           repr(cfg["lighten"]["fragile_thickness"]), repr(cfg["lighten"]["fragile_reach"]))
+    if SOLVED.get("key") != key:                                  # 只改装饰、铭牌时不用重新分析支撑
+        SOLVED.clear()
+        SOLVED.update(key=key, keep=pts0, value=solve(ls, cfg, usable, pts, tiling), res=RES, head=HEAD)
+    RES, HEAD = SOLVED["res"], SOLVED["head"]
+    R, fragile, com0, doubt, turned, shift0, best, tries = SOLVED["value"]
+    goal = float(S["stable_angle"])
     style, solids, feet, support = best["style"], best["solids"], best["feet"], best["support"]
     claws, under, com, T = best["claws"], best["under"], best["com"], best["T"]
     depth, safe = best["depth"], best["safe"]
@@ -574,6 +608,7 @@ def run(cfg, ls, usable, loaded=None):
     ell = 1.42 if S["shape"] == "ellipse" and S["theme"] == "plain" else 1.12 if S["theme"] in ("spaceport", "carrier", "moon") else 1.0
     text = str(S["text"]).strip()
     strap = 11.0 if S["strap_slots"] else 0.0
+    wide = float(S["margin"])
     mid2 = (world[:, :2].min(0) + world[:, :2].max(0)) / 2 if scene else com[:2]
     x0 = min(mid2[0] - want[0], com[0] - need, foot[:, 0].min() - 6) - strap
     x1 = max(mid2[0] + want[0], com[0] + need, foot[:, 2].max() + 6) + strap
@@ -583,6 +618,7 @@ def run(cfg, ls, usable, loaded=None):
         y0 = min(y0, foot[:, 1].min() - S["text_height"] - 9)
     cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     x0, x1, y0, y1 = cx + (x0 - cx) * ell, cx + (x1 - cx) * ell, cy + (y0 - cy) * ell, cy + (y1 - cy) * ell
+    x0, x1, y0, y1 = x0 - wide, x1 + wide, y0 - wide, y1 + wide
     cut, tiled = False, isinstance(tiling, tuple) and tiling != (1, 1)
     if not tiled and not ls.fits((x1 - x0, y1 - y0, 1), usable):
         long, short = max(usable[:2]) - 0.2, min(usable[:2]) - 0.2
@@ -677,6 +713,12 @@ def run(cfg, ls, usable, loaded=None):
         whole = (body + marks.translate((0, 0, -0.1)) + marks).simplify(0.01)
         whole = max(whole.decompose(), key=lambda q: q.volume())
 
+    extras, edit = place_decor(wanted, T, space, theme["outline"].translate((cx, cy)), box.translate((cx, cy)) if text else None,
+                               under, warn := [])
+    if extras and not tiled:
+        whole = Manifold.batch_boolean([whole, *(m for _, m in extras)], OpType.Add).simplify(0.01)
+        whole = max(whole.decompose(), key=lambda q: q.volume())
+
     mesh = clean(whole, ls)
     if not mesh.is_watertight:
         raise RuntimeError("底座不是封闭网格")
@@ -685,7 +727,7 @@ def run(cfg, ls, usable, loaded=None):
     pieces = None
     if tiled:
         pieces = cut_tiles(ls, usable, tiling, plate_in, solids, marks, body, under, theme, (cx, cy), T, style, foot, feet,
-                           box if text else None, float(S["key_gap"]))
+                           box if text else None, float(S["key_gap"]), extras, space)
     edge = edge_distance(theme["outline"], com[:2] - [cx, cy])
     tip = math.degrees(math.atan2(max(edge - doubt, 0), max(com[2], 1)))
     hug = {"parked": f"停放，底部嵌入 {depth:g} mm" + ("，够不着的几处加了杯状垫台" if support.get("solids") else ""),
@@ -706,13 +748,14 @@ def run(cfg, ls, usable, loaded=None):
     print(f"稳定性  模型在底座上能承受约 {max(safe, 0):.0f}° 倾斜（保守值；名义值 {max(nominal.min(), 0):.0f}°），"
           f"相当于 {math.tan(math.radians(max(safe, 0))):.2f} g 侧推，最弱方向：{side}")
     print(f"        连同底座一起倾倒约 {tip:.0f}°")
-    warn = []
+    if extras:
+        print(f"装饰    {len(extras)} 件")
     if pieces:
         lay = pieces["layout"]
         held = math.degrees(math.atan2(max(hull_margin(pieces["hull"], com[:2]) - doubt, 0), max(com[2], 1)))
         shape = "x".join(str(v) for v in pieces["grid"]) if pieces["grid"] else f"{max(t.row for t in lay.tiles) + 1} 行"
         print(f"拼接    {len(lay.tiles)} 块（{shape}），{len(lay.keys)} 片蝴蝶榫藏在底面")
-        print("        切缝" + ("避开了所有支撑、嵌入坑和铭牌" if pieces["hit"] < 3 else f"有约 {pieces['hit']:.0f} mm 穿过支撑、嵌入坑或铭牌"))
+        print("        切缝" + (("避开了铭牌；模型底面整片贴合，切缝从下面穿过不影响承托" if pieces["broad"] else "避开了所有支撑、嵌入坑和铭牌") if pieces["hit"] < 3 else f"有约 {pieces['hit']:.0f} mm 穿过支撑、嵌入坑或铭牌"))
         print(f"        接头完全不粘时，整体倾倒约 {min(held, tip):.0f}°；粘牢后约 {tip:.0f}°")
         if not pieces["joined"] or lay.loose:
             warn.append("有拼缝放不下榫片，请把这些边直接涂胶粘接。")
@@ -762,7 +805,7 @@ def run(cfg, ls, usable, loaded=None):
         for old in (out / "color").glob("*.stl"):
             old.unlink()
         files = []
-        for t, full, base, line in pieces["parts"]:
+        for t, full, base, line, more in pieces["parts"]:
             g = clean(full, ls)
             if not g.is_watertight:
                 raise RuntimeError(f"第 {t.no} 块不是封闭网格")
@@ -786,18 +829,20 @@ def run(cfg, ls, usable, loaded=None):
             far.apply_translation(out_of)
             drawn.append((far, colours[-1]))
             info["marks"].append((t.no, far))
-            if not line.is_empty():
-                for m, kind in ((base, "base"), (line, "marks")):
-                    q = ls.to_trimesh(m)
-                    q.apply_translation(home)
-                    q.export(out / "color" / f"{name}_{kind}.stl")
-                    files.append(f"color/{name}_{kind}.stl")
-                b3 = ls.to_trimesh(line)
-                shells.append([f"{name}_marks", "upper", b3, 0, away])
-                colours.append(list(theme["mark"]))
+            layers = ([("marks", line, theme["mark"])] if not line.is_empty() else []) + [(g, m, decor.COLOURS[g]) for g, m in more.items()]
+            for kind, m, c in ([("base", base, None)] if layers else []) + layers:
+                q = ls.to_trimesh(m)
+                q.apply_translation(home)
+                q.export(out / "color" / f"{name}_{kind}.stl")
+                files.append(f"color/{name}_{kind}.stl")
+                if c is None:
+                    continue
+                b3 = ls.to_trimesh(m)
+                shells.append([f"{name}_{kind}", "upper", b3, 0, away])
+                colours.append(list(c))
                 far = b3.copy()
                 far.apply_translation(out_of)
-                drawn.append((far, theme["mark"]))
+                drawn.append((far, c))
         info["keys"] = len(pieces["layout"].keys)
         if info["keys"]:
             sheet = ls.to_trimesh(split.key_sheet(info["keys"] + 2, usable))
@@ -818,7 +863,15 @@ def run(cfg, ls, usable, loaded=None):
             files += ["color_base.stl", "color_marks.stl"]
         grams, volume = weigh(flat), flat.volume / 1000
         info["rows"].append(dict(no=1, file="stand.stl", x=flat.extents[0], y=flat.extents[1], z=flat.extents[2], cm3=volume, count=1))
-        for m, name, c in ((body, "stand", theme["base"]), (marks, "marks", theme["mark"])):
+        groups = grouped(extras, body)
+        for g, m in groups.items():
+            save(m, f"color_{g}.stl")
+            files.append(f"color_{g}.stl")
+        if groups and "color_base.stl" not in files:
+            save(body, "color_base.stl")
+            files.append("color_base.stl")
+        for m, name, c in ((body, "stand", theme["base"]), (marks, "marks", theme["mark"]),
+                           *((m, g, decor.COLOURS[g]) for g, m in groups.items())):
             if not m.is_empty():
                 q = ls.to_trimesh(m)
                 shells.append([name, "upper", q, grams if name == "stand" else 0, rise])
@@ -849,6 +902,7 @@ def run(cfg, ls, usable, loaded=None):
     view = (tris @ R.T + shift).astype(np.float32)
     data = ls.view_data(tag, (view, rgb), shells, grams=grams, hot=fragile.contains(tris.mean(1)),
                         colours=colours)
+    data["edit"] = edit
     data.update(kind="stand", note=f"模型在底座上能承受约 {max(safe, 0):.0f}° 倾斜，连同底座约 {tip:.0f}°", warn=warn,
                 stability=dict(safe=np.maximum(careful, 0).round(1).tolist(), nominal=np.maximum(nominal, 0).round(1).tolist(),
                                goal=goal))
@@ -859,7 +913,83 @@ def run(cfg, ls, usable, loaded=None):
                 under=under, support=support, claws=claws, safe=safe, depth=depth, tries=tries, best=best, pieces=pieces)
 
 
-def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre, T, style, foot, feet, textbox, gap):
+def grouped(extras, base):
+    """按颜色分组，并去掉和底板重叠的部分，供多色打印。"""
+    out = {}
+    for d, m in extras:
+        out.setdefault(decor.group(d), []).append(m)
+    return {g: m for g, v in out.items() if not (m := Manifold.batch_boolean(v, OpType.Add) - base).is_empty()}
+
+
+def place_decor(wanted, T, space, outline, textbox, under, warn):
+    """把装饰放到底板上。返回 ([(描述, 实体)], 编辑器用的数据)；会碰到模型或伸出底板的去掉并提示。"""
+    extras = []
+    inside = outline.offset(0.2).extrude(400).translate((0, 0, -50))
+    lost = {"模型": [], "底板边缘": [], "铭牌": []}
+    for k, d in enumerate(wanted):
+        m = decor.make(d).translate((0, 0, T))
+        v = m.volume()
+        fence = d["type"] == "fence"
+        if (m ^ inside).volume() < (0.9 if fence else 0.97) * v:
+            lost["底板边缘"].append(decor.name(d))
+            continue
+        fit = m ^ space
+        if fit.volume() < (0.7 if fence else 0.97) * v:
+            lost["模型"].append(decor.name(d))
+            continue
+        if fence and textbox is not None:                         # 围栏在铭牌处断开
+            fit -= textbox.extrude(400).translate((0, 0, -50))
+        elif textbox is not None and not (m.project() ^ textbox).is_empty():
+            lost["铭牌"].append(decor.name(d))
+            continue
+        bits = [q for q in fit.decompose() if q.bounding_box()[2] < T + 0.1]      # 被模型切断后悬空的碎段不要
+        if bits:
+            extras.append((d, Manifold.batch_boolean(bits, OpType.Add) ^ inside))
+    for what, names in lost.items():
+        if names:
+            warn.append(f"有 {len(names)} 件装饰会碰到{what}，没有加上：{'、'.join(dict.fromkeys(names))}。")
+
+    # 编辑器：每 3 mm 一格，能放多高的东西
+    step = 3.0
+    b = outline.bounds()
+    lo, n = np.array(b[:2]), np.ceil((np.array(b[2:]) - b[:2]) / step).astype(int) + 1
+    X, Y = np.meshgrid(lo[0] + np.arange(n[0]) * step, lo[1] + np.arange(n[1]) * step, indexing="ij")
+    low = minimum_filter(under.env, 2 * int(round(1.5 / RES)) + 1)
+    at = np.stack([X, Y], -1).reshape(-1, 2)
+    room = np.clip(low[under.index(at)] - T, 0, 250)
+    off = ((at < under.grid.lo) | (at > under.grid.lo + (under.grid.n - 1) * RES)).any(1)
+    room[off] = 250
+    ok = split.raster(outline.offset(-0.5), np.floor(lo), np.ceil((n + 1) * step).astype(int))
+    i = np.floor(at - np.floor(lo)).astype(int)
+    room[~ok[tuple(i.T)]] = 0
+    if textbox is not None:
+        q = textbox.bounds()
+        room[(at[:, 0] > q[0]) & (at[:, 0] < q[2]) & (at[:, 1] > q[1]) & (at[:, 1] < q[3])] = 0
+    ring = outline.offset(-5.5, JoinType.Miter).simplify(0.6)
+    ring = max(ring.to_polygons(), key=len)
+    if len(ring) > 40:
+        ring = ring[:: max(1, len(ring) // 36)]
+    return extras, dict(top=T, lo=lo.tolist(), step=step, n=n.tolist(), ring=np.round(ring, 1).tolist(),
+                        room=base64.b64encode(room.astype(np.uint8).tobytes()).decode())
+
+
+def seam_points(d, lay):
+    """围栏折线与各条拼缝的交点。"""
+    pts = [np.array(p) for p in d["pts"]] + ([np.array(d["pts"][0])] if d["closed"] else [])
+    out = []
+    for t in lay.tiles:
+        for side, k, at, p, q in (("r", 0, t.x1, t.y0, t.y1), ("u", 1, t.y1, t.x0, t.x1)):
+            if side not in t.open:
+                continue
+            for a, b in zip(pts, pts[1:]):
+                if (a[k] - at) * (b[k] - at) < 0:
+                    c = a + (b - a) * (at - a[k]) / (b[k] - a[k])
+                    if p - 1 <= c[1 - k] <= q + 1:
+                        out.append(c)
+    return out
+
+
+def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre, T, style, foot, feet, textbox, gap, extras=(), space=None):
     """把底座切成能打印的块，并在底面开蝴蝶榫槽。"""
     b = plate.bounding_box()
     lo = np.floor(np.array(b[:2]))
@@ -878,16 +1008,20 @@ def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre
     if not holder.is_empty():
         over, base = grid(holder.project()), grid(holder.slice(T + 0.4))
     text = grid(textbox.translate(centre[:2])) if textbox is not None else np.zeros(n, bool)
-    hard = pits | base | text
+    broad = pits.mean() > 0.3                                     # 底面整片贴合：切缝从下面穿过不影响承托
+    hard = base | text if broad else pits | base | text
     near = distance_transform_edt(~(hard | over)) if (hard | over).any() else np.full(n, 99.0)
     # 切穿障碍的代价高，贴着障碍切也要罚一点；沿底板原有的接缝切则有奖励
-    weight = 3.0 * pits + 6.0 * base + 4.0 * text + 2.0 * (over & ~base) + 0.25 * (near < 8)
+    weight = (0.02 if broad else 3.0) * pits + 6.0 * base + 4.0 * text + 2.0 * (over & ~base) + 0.25 * (near < 8)
     if not theme["cuts"].is_empty():
         weight = weight - 0.2 * binary_dilation(grid(theme["cuts"].translate(centre[:2]))) * (near > 4)
     for p in theme["props"]:
         q = p.project()
         if q.area() < 400:
             weight = weight + 0.5 * grid(q.translate(centre[:2]))
+    for d, m in extras:
+        if d["type"] != "fence":
+            weight = weight + 4.0 * grid(m.project())
     lim = usable[0] - 0.4, usable[1] - 0.4
 
     whole = style in ("branch", "posts") and not holder.is_empty()
@@ -898,16 +1032,18 @@ def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre
                 ring = np.vstack(m.slice(T + 0.3).to_polygons() or [np.array(m.bounding_box())[[[0, 1], [3, 4]]]])
                 comps.append((m, (ring.min(0) + ring.max(0)) / 2))
 
+    things = [(d, m, np.array([d["x"], d["y"]])) for d, m in extras if d["type"] != "fence"]
+
     def owner(lay, p):
         return min(lay.tiles, key=lambda t: max(t.x0 - p[0], p[0] - t.x1, 0) + max(t.y0 - p[1], p[1] - t.y1, 0))
 
     best = None
     for lay in split.layouts(weight, lo, lim, spec if isinstance(spec, tuple) else None):
         box = {t.no: [t.x0, t.y0, t.x1, t.y1] for t in lay.tiles}
-        for m, p in comps:
+        for m, p in [*comps, *((m, p) for _, m, p in things)]:
             q, c = box[owner(lay, p).no], m.bounding_box()
             q[:] = [min(q[0], c[0]), min(q[1], c[1]), max(q[2], c[3]), max(q[3], c[4])]
-        tall = body.bounding_box()[5]
+        tall = max([body.bounding_box()[5], *(m.bounding_box()[5] for _, m in extras)])
         if all(ls.fits((q[2] - q[0], q[3] - q[1], tall), usable) for q in box.values()):
             best = lay
             break
@@ -924,6 +1060,16 @@ def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre
     flat = plate if whole else Manifold.batch_boolean([plate, *solids], OpType.Add)
     if whole:
         flat = plate - holder
+    fences = []
+    for d, m in extras:                                           # 围栏跨过拼缝的地方补一根立柱，切开后两边各半根
+        if d["type"] == "fence":
+            at = seam_points(d, lay)
+            again = decor.make(d, at).translate((0, 0, T)) if at else m
+            if at:
+                again = again ^ space
+                if textbox is not None:
+                    again -= textbox.translate(centre[:2]).extrude(400).translate((0, 0, -50))
+            fences.append((d, again if at else m))
     parts, polys = [], []
     for t in lay.tiles:
         g = {k: split.GAP if k in t.open else -5.0 for k in "lrdu"}
@@ -939,6 +1085,10 @@ def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre
             slots.append(split.number(t.no).mirror((1, 0)).extrude(1.4).translate((*spot, -1.0)))
         if slots:
             m -= Manifold.batch_boolean(slots, OpType.Add)
+        for d, q, p in things:                                    # 别的块上的摆件压过拼缝时，给它让位
+            b3 = q.bounding_box()
+            if owner(lay, p).no != t.no and b3[0] < c[0] and b3[3] > a[0] and b3[1] < c[1] and b3[4] > a[1]:
+                m -= q
         m = m.simplify(0.01)
         bits = m.decompose()
         big = max(bits, key=lambda q: q.volume())
@@ -953,7 +1103,12 @@ def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre
         if not line.is_empty():
             full = (big + line.translate((0, 0, -0.1)) + line).simplify(0.01)
             full = max(full.decompose(), key=lambda q: q.volume())
-        parts.append((t, full, big, line))
+        own = [(d, q) for d, q, p in things if owner(lay, p).no == t.no] + \
+            [(d, e) for d, q in fences if not (e := q ^ cell).is_empty()]
+        if own:
+            full = Manifold.batch_boolean([full, *(q for _, q in own)], OpType.Add).simplify(0.01)
+            full = max(full.decompose(), key=lambda q: q.volume())
+        parts.append((t, full, big, line, grouped(own, big)))
         polys.append(np.vstack(big.slice(0.3).to_polygons()))
 
     # 只靠承重的那几块（接头不传力）时的支承范围
@@ -966,7 +1121,7 @@ def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre
         i1, j1 = (int(v) for v in (t.x1 - lo[0], t.y1 - lo[1]))
         hit += hard[min(i1, n[0] - 1), j0:j1].sum() if "r" in t.open else 0
         hit += hard[i0:i1, min(j1, n[1] - 1)].sum() if "u" in t.open else 0
-    return dict(layout=lay, parts=parts, joined=joined, hull=hull, hit=float(hit), grid=spec if isinstance(spec, tuple) else None)
+    return dict(layout=lay, parts=parts, joined=joined, hull=hull, hit=float(hit), broad=broad, grid=spec if isinstance(spec, tuple) else None)
 
 
 def pick_points(ls, pts, fragile, R, shift, under, com, doubt, tilt, T, style, room, mu):
@@ -1066,7 +1221,7 @@ def package(out, title, drawn, theme, files, info, cfg):
     table = "".join(f"<tr><td>{r['no']}<td>{r['file']}<td>{r['x']:.1f} × {r['y']:.1f} × {r['z']:.1f}<td>{r['cm3']:.0f}<td>{r['count']}</tr>"
                     for r in rows)
     two = any("color" in f for f in files)
-    folder = "color 文件夹里同编号的 base 和 marks" if tiled else "color_base.stl 和 color_marks.stl"
+    folder = "color 文件夹里同编号的文件" if tiled else "color_ 开头的文件"
     joint = f"""<h2>拼装</h2><ol>
 <li>把各块反过来，正面朝下放在平整的桌面上，按底面刻的编号和上图排好，编号 1 在模型正面的左侧。</li>
 <li>把 {info['keys']} 片蝴蝶榫敲进底面的槽里（keys.stl 里多给了 2 片）。太紧就轻轻打磨榫片。</li>

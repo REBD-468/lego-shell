@@ -25,6 +25,8 @@ text_height = 7.0
 font = ""                # 留空自动用系统字体；也可填 .ttf / .ttc 路径
 tiles = "auto"           # 底板拼接："auto" 放不下时自动分块，"off" 缩到一块以内，"3x2" 指定 X 方向 3 块、Y 方向 2 块
 key_gap = 0.12           # 蝴蝶榫每边的间隙，先打 fit_test/joint.stl 试松紧
+margin = 0               # 底板四周再加宽多少，想加围栏和摆件时建议 25 以上
+decor = []               # 装饰布置，一般用界面里的编辑器生成；也可用 --decor 布置.json
 strap_slots = false      # 两侧加绑带槽，搬运时可以用魔术贴带固定
 
 [model]
@@ -32,6 +34,7 @@ set  = "889-1"           # 套装编号：在 models_dir 里找文件名以它�
 file = ""                # 或者直接写模型路径（.mpd .ldr .io .fbx .glb .stl .obj 等），填了就忽略 set
 models_dir = "models"
 ldraw_library = ""       # 留空时自动用项目 ldraw/ 文件夹里的零件库；也可写别处的目录或 zip
+allow_missing = false    # true 时跳过找不到的零件（只提示，不报错）
 main_body_only = false   # true 时忽略旁边不相连的人仔、铭牌等，只包最大的主体
 
 # 下面三项只用于 fbx / glb / gltf / stl / obj / ply / 3mf

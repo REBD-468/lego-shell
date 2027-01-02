@@ -67,6 +67,10 @@ class LDraw:
             except (zipfile.BadZipFile, OSError):
                 raise UserError(f"零件库 {lib.name} 打不开，可能没下载完整，请重新下载。")
             self.zips.append((z, {n.lower().removeprefix("ldraw/"): n for n in z.namelist()}))
+        if path.suffix.lower() == ".io" and zipfile.is_zipfile(path):  # Studio 文件自带的自定义零件
+            z = zipfile.ZipFile(path)
+            self.zips.append((z, {n.lower().removeprefix("customparts/"): n for n in z.namelist()
+                                  if n.lower().startswith("customparts/") and n.lower().endswith(".dat")}))
         self.dirs.append(path.parent)
         self.main = self._load_model(path)
 
@@ -306,7 +310,8 @@ def read_ldraw_text(path):
     except zipfile.BadZipFile:
         raise UserError(f"{path.name} 不是有效的 Studio 文件")
     except RuntimeError:                                   # 旧版 Studio 会加密
-        raise UserError(f"{path.name} 是加密的旧版 Studio 文件，请在 Studio 里用“Export as LDraw”导出后再导入。")
+        raise UserError(f"{path.name} 是加密的旧版 Studio 文件，程序读不了。\n请安装最新版 BrickLink Studio，"
+                        f"打开它，用“另存为”存成新的 .io，或用“Export as LDraw”导出 .ldr，再导入新文件。")
     raise UserError(f"{path.name} 里没有找到模型数据")
 
 
@@ -449,12 +454,16 @@ def load_points(path, cfg, step):
                         f"其它格式请先导出成 LDraw、FBX 或 STL。")
     ld = LDraw(path, cfg["model"]["ldraw_library"], step)
     pts = ld.points()
-    if ld.missing:
+    if ld.missing and cfg["model"]["allow_missing"]:
+        names = ", ".join(sorted(ld.missing)[:8])
+        print(f"注意    跳过了 {len(ld.missing)} 种找不到的零件：{names}。如果它们在模型底部，底座可能会碰到，请对照预览检查。")
+    elif ld.missing:
         names = ", ".join(sorted(ld.missing)[:8])
         raise UserError(f"缺少 {len(ld.missing)} 个零件定义（{names} ...），缺零件算出的壳会撞到积木。\n"
                         + ("这些可能是非官方零件，请下载 ldrawunf.zip，也放进项目的 ldraw 文件夹。" if ld.zips or builtin_libraries()
                            else "请下载 https://library.ldraw.org/library/updates/complete.zip，"
-                                "不用解压，放进项目的 ldraw 文件夹。"))
+                                "不用解压，放进项目的 ldraw 文件夹。")
+                        + "\n如果只缺少量软管、旗帜之类的零件，可以勾选“跳过找不到的零件”（--allow-missing）。")
     if len(pts) == 0:
         raise UserError("模型里没有任何几何体")
     return pts, ld.view_tris()
@@ -1115,6 +1124,8 @@ def main():
     a.add_argument("--text", help="底座：铭牌文字")
     a.add_argument("--theme", help="底座：场景主题 plain/apron/carrier/spaceport/road/moon/sea")
     a.add_argument("--support", help="底座：支撑方式 auto/parked/saddle/branch/posts")
+    a.add_argument("--margin", type=float, help="底座：四周加宽（毫米）")
+    a.add_argument("--decor", help="底座：装饰布置文件（界面里保存的 .json）")
     a.add_argument("--tiles", help="底座：底板拼接 auto / off / 3x2")
     a.add_argument("--embed", type=float, help="底座：嵌入深度（毫米），0 为自动")
     a.add_argument("--set", help="套装编号，如 7140-1")
@@ -1125,6 +1136,7 @@ def main():
     a.add_argument("--pattern", choices=["voronoi", "none"], help="镂空图案，none 为实心壳")
     a.add_argument("--no-pads", action="store_true", help="不要内部防晃垫块")
     a.add_argument("--box", help="包裹范围，6 个 0~1 的比例，如 0,0.5,0,1,0,1 表示只包 X 方向前一半")
+    a.add_argument("--allow-missing", action="store_true", help="跳过找不到的零件")
     a.add_argument("--dry-run", action="store_true", help="只看分块方案，不生成 STL")
     o = a.parse_args()
     try:
@@ -1136,9 +1148,14 @@ def main():
             raise UserError(f"配置文件格式错误：{e}")
         if o.mode:
             cfg["mode"] = o.mode
-        for k in ("pitch", "roll", "yaw", "lift", "text", "theme", "embed", "tiles"):
+        for k in ("pitch", "roll", "yaw", "lift", "text", "theme", "embed", "tiles", "margin"):
             if getattr(o, k) is not None:
                 cfg["stand"][k] = getattr(o, k)
+        if o.decor:
+            try:
+                cfg["stand"]["decor"] = json.loads(Path(o.decor).read_text("utf-8-sig"))
+            except (OSError, ValueError) as e:
+                raise UserError(f"读不了装饰布置 {o.decor}：{e}")
         if o.support:
             cfg["stand"]["style"] = o.support
         if o.set:
@@ -1153,6 +1170,8 @@ def main():
             cfg["pieces"]["split"] = o.pieces
         if o.pattern:
             cfg["lighten"]["pattern"] = o.pattern
+        if o.allow_missing:
+            cfg["model"]["allow_missing"] = True
         if o.no_pads:
             cfg["pads"]["enable"] = False
         if o.box:
