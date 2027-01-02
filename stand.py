@@ -426,7 +426,7 @@ def tile_spec(ls, text):
     return int(m[1]), int(m[2])
 
 
-LATE = {"text", "text_height", "font", "decor", "margin", "strap_slots", "shape", "key_gap"}   # 不影响支撑分析的设置
+LATE = {"text", "text_height", "font", "decor", "decor_theme", "decor_mount", "margin", "strap_slots", "shape", "key_gap"}   # 不影响支撑分析的设置
 SOLVED = {}
 
 
@@ -565,8 +565,11 @@ def run(cfg, ls, usable, loaded=None):
         raise ls.UserError(f"stand.theme 只能是 {'、'.join(themes.NAMES)}")
     try:
         wanted = decor.parse(S["decor"])
+        look = decor.theme_of(S["decor_theme"], S["theme"])
     except decor.DecorError as e:
         raise ls.UserError(str(e))
+    if S["decor_mount"] not in decor.MOUNTS:
+        raise ls.UserError(f"stand.decor_mount 只能是 {'、'.join(decor.MOUNTS)}")
     if not 0 <= float(S["margin"]) <= 150:
         raise ls.UserError("四周加宽要在 0 到 150 mm 之间")
     path, pts0, (tris, rgb) = loaded or ls.load(cfg)
@@ -715,6 +718,13 @@ def run(cfg, ls, usable, loaded=None):
 
     extras, edit = place_decor(wanted, T, space, theme["outline"].translate((cx, cy)), box.translate((cx, cy)) if text else None,
                                under, warn := [])
+    extras, plugs = (sockets(extras, body, solids, space, theme["outline"].translate((cx, cy)), box.translate((cx, cy)) if text else None,
+                             T, warn) if S["decor_mount"] == "plug" else (extras, []))
+    holes = Manifold.batch_boolean([h for *_, h in plugs], OpType.Add) if plugs else None
+    if plugs:
+        sheets = prop_sheets(ls, plugs, usable)
+    if plugs and not tiled:
+        whole, body, marks = (m if m.is_empty() else m - holes for m in (whole, body, marks))
     if extras and not tiled:
         whole = Manifold.batch_boolean([whole, *(m for _, m in extras)], OpType.Add).simplify(0.01)
         whole = max(whole.decompose(), key=lambda q: q.volume())
@@ -727,7 +737,7 @@ def run(cfg, ls, usable, loaded=None):
     pieces = None
     if tiled:
         pieces = cut_tiles(ls, usable, tiling, plate_in, solids, marks, body, under, theme, (cx, cy), T, style, foot, feet,
-                           box if text else None, float(S["key_gap"]), extras, space)
+                           box if text else None, float(S["key_gap"]), extras, space, holes)
     edge = edge_distance(theme["outline"], com[:2] - [cx, cy])
     tip = math.degrees(math.atan2(max(edge - doubt, 0), max(com[2], 1)))
     hug = {"parked": f"停放，底部嵌入 {depth:g} mm" + ("，够不着的几处加了杯状垫台" if support.get("solids") else ""),
@@ -749,7 +759,9 @@ def run(cfg, ls, usable, loaded=None):
           f"相当于 {math.tan(math.radians(max(safe, 0))):.2f} g 侧推，最弱方向：{side}")
     print(f"        连同底座一起倾倒约 {tip:.0f}°")
     if extras:
-        print(f"装饰    {len(extras)} 件")
+        print(f"装饰    {len(extras)} 件和底板一体" if plugs else f"装饰    {len(extras)} 件")
+    if plugs:
+        print(f"插件    {len(plugs)} 件单独打印，插进底板上 {decor.SINK + 0.1:.1f} mm 深的插座")
     if pieces:
         lay = pieces["layout"]
         held = math.degrees(math.atan2(max(hull_margin(pieces["hull"], com[:2]) - doubt, 0), max(com[2], 1)))
@@ -781,7 +793,7 @@ def run(cfg, ls, usable, loaded=None):
     (out / "fit_test").mkdir(parents=True, exist_ok=True)
     for old in out.glob("*.stl"):
         old.unlink()
-    for old in (out / "fit_test").glob("*.stl"):
+    for old in (*(out / "fit_test").glob("*.stl"), *(out / "props").glob("*.stl")):
         old.unlink()
     home = -np.r_[mesh.bounds.mean(0)[:2], mesh.bounds[0, 2]]
 
@@ -829,7 +841,7 @@ def run(cfg, ls, usable, loaded=None):
             far.apply_translation(out_of)
             drawn.append((far, colours[-1]))
             info["marks"].append((t.no, far))
-            layers = ([("marks", line, theme["mark"])] if not line.is_empty() else []) + [(g, m, decor.COLOURS[g]) for g, m in more.items()]
+            layers = ([("marks", line, theme["mark"])] if not line.is_empty() else []) + [(g, m, look["colours"][g]) for g, m in more.items()]
             for kind, m, c in ([("base", base, None)] if layers else []) + layers:
                 q = ls.to_trimesh(m)
                 q.apply_translation(home)
@@ -871,12 +883,43 @@ def run(cfg, ls, usable, loaded=None):
             save(body, "color_base.stl")
             files.append("color_base.stl")
         for m, name, c in ((body, "stand", theme["base"]), (marks, "marks", theme["mark"]),
-                           *((m, g, decor.COLOURS[g]) for g, m in groups.items())):
+                           *((m, g, look["colours"][g]) for g, m in groups.items())):
             if not m.is_empty():
                 q = ls.to_trimesh(m)
                 shells.append([name, "upper", q, grams if name == "stand" else 0, rise])
                 colours.append(list(c))
                 drawn.append((q, c))
+    if plugs:                                                     # 插装摆件：按颜色排成几盘，另给每种一个单件
+        for g, n, sheet, count in sheets:
+            name = f"props_{g}{'' if n == 1 else f'_{n}'}.stl"
+            sheet = ls.to_trimesh(sheet)
+            sheet.export(out / name)
+            files.append(name)
+            info["rows"].append(dict(no="摆件", file=name, x=sheet.extents[0], y=sheet.extents[1], z=sheet.extents[2],
+                                     cm3=sheet.volume / 1000, count=1))
+            grams += weigh(sheet)
+            volume += sheet.volume / 1000
+        (out / "props").mkdir(exist_ok=True)
+        for (kind, size), d in {(d["type"], d["s"]): d for d, *_ in plugs}.items():
+            name = f"props/{kind}{'' if size == 1 else f'_{size * 100:.0f}'}.stl"
+            ls.to_trimesh(decor.loose(d)[0].translate((0, 0, decor.SINK))).export(out / name)
+            files.append(name)
+        for g in decor.GROUPS:
+            m = [m for d, m, _ in plugs if decor.group(d) == g]
+            if m:
+                q = ls.to_trimesh(Manifold.batch_boolean(m, OpType.Add))
+                shells.append([f"props_{g}", "upper", q, 0, rise + [0, 0, 60]])
+                colours.append(list(look["colours"][g]))
+                drawn.append((q, look["colours"][g]))
+        names = {}
+        for d, *_ in plugs:
+            names[decor.name(d)] = names.get(decor.name(d), 0) + 1
+        info["plugs"] = "、".join(f"{k} {v} 件" for k, v in names.items())
+        small = min((d for d, *_ in plugs), key=lambda d: decor.loose(d)[1].area())
+        puck, pad = decor.loose(small)
+        w = float(np.ptp(np.vstack(pad.to_polygons()), axis=0).max()) + 8
+        block = Manifold.cube((w, w, 4.0)).translate((-w / 2, -w / 2, 0)) - pad.offset(decor.SEAT, JoinType.Round).extrude(9).translate((0, 0, 1.9))
+        ls.to_trimesh(block + puck.translate((w + 4, 0, decor.SINK))).export(out / "fit_test" / "socket.stl")
     # 试配件：截下一处接触面
     if style == "parked":
         q = support["xy"]
@@ -910,7 +953,7 @@ def run(cfg, ls, usable, loaded=None):
     package(out, tag, drawn, theme, files, info, cfg)
     print(f"已写入 {out}/：{'tile_*.stl 是各块底板' if pieces else 'stand.stl 是底座'}，preview.html 看效果，order.zip 发给代打商家")
     return dict(view=data, out=out, mesh=mesh, world=world, com=com, margin=margin, tip=tip, style=style,
-                under=under, support=support, claws=claws, safe=safe, depth=depth, tries=tries, best=best, pieces=pieces)
+                under=under, support=support, claws=claws, safe=safe, depth=depth, tries=tries, best=best, pieces=pieces, plugs=plugs, whole=whole)
 
 
 def grouped(extras, base):
@@ -973,6 +1016,60 @@ def place_decor(wanted, T, space, outline, textbox, under, warn):
                         room=base64.b64encode(room.astype(np.uint8).tobytes()).decode())
 
 
+def sockets(extras, body, solids, space, outline, textbox, T, warn):
+    """插装：每件摆件脚下的底片沉进底板，留出插座。返回 (仍做成一体的, [(描述, 实体, 插座)])。"""
+    stay = [(d, m) for d, m in extras if d["type"] == "fence"]
+    fixed, plugs, busy = list(stay), [], []
+    rim = outline.offset(-1.2, JoinType.Round)
+    block = [m for m in [*solids, *(m for _, m in stay)] if not m.is_empty()]
+    block = Manifold.batch_boolean(block, OpType.Add) if block else None
+    for d, m in extras:
+        if d["type"] == "fence":
+            continue
+        puck, pad = decor.loose(d)
+        puck, seat = decor.place(d, puck).translate((0, 0, T)), decor.place(d, pad.offset(decor.SEAT, JoinType.Round))
+        depth = decor.SINK + 0.1
+        hole = seat.extrude(depth + 8).translate((0, 0, T - depth))
+        good = (seat - rim).is_empty() and (textbox is None or (seat ^ textbox).is_empty()) \
+            and all((seat ^ q).is_empty() for q in busy) and (block is None or (hole ^ block).volume() < 0.01) \
+            and (puck ^ space).volume() > 0.999 * puck.volume() \
+            and (hole ^ body).volume() > 0.75 * seat.area() * depth                     # 坑洼太深的地方插不稳
+        if good:
+            plugs.append((d, puck, hole))
+            busy.append(seat.offset(0.8, JoinType.Round))                               # 两个插座之间至少留 0.8 mm
+        else:
+            fixed.append((d, m))
+    lost = len(fixed) - len(stay)
+    if lost:
+        warn.append(f"有 {lost} 件摆件离边缘、模型、围栏或别的摆件太近，放不下插座，仍和底板做成一体。")
+    return fixed, plugs
+
+
+def prop_sheets(ls, plugs, usable):
+    """把插装摆件按颜色排进打印盘。返回 [(颜色组, 第几盘, 实体, 件数)]。"""
+    out = []
+    for g in decor.GROUPS:
+        todo = []
+        for d in (d for d, *_ in plugs if decor.group(d) == g):
+            m = decor.loose(d)[0]
+            b = m.bounding_box()
+            if not ls.fits((b[3] - b[0], b[4] - b[1], b[5] - b[2]), usable):
+                raise ls.UserError(f"摆件“{decor.name(d)}”放不进打印机，请缩小一点。")
+            todo.append((m.translate((-b[0], -b[1], -b[2])), b[3] - b[0], b[4] - b[1]))
+        todo.sort(key=lambda q: (-q[2], -q[1]))
+        sheets, x, y, row = [[]], 0.0, 0.0, 0.0
+        for m, w, h in todo:
+            if x + w > usable[0]:
+                x, y, row = 0.0, y + row + 4, 0.0
+            if y + h > usable[1]:
+                sheets.append([])
+                x = y = row = 0.0
+            sheets[-1].append(m.translate((x, y, 0)))
+            x, row = x + w + 4, max(row, h)
+        out += [(g, n, Manifold.batch_boolean(s, OpType.Add), len(s)) for n, s in enumerate(sheets, 1) if s]
+    return out
+
+
 def seam_points(d, lay):
     """围栏折线与各条拼缝的交点。"""
     pts = [np.array(p) for p in d["pts"]] + ([np.array(d["pts"][0])] if d["closed"] else [])
@@ -989,7 +1086,7 @@ def seam_points(d, lay):
     return out
 
 
-def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre, T, style, foot, feet, textbox, gap, extras=(), space=None):
+def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre, T, style, foot, feet, textbox, gap, extras=(), space=None, holes=None):
     """把底座切成能打印的块，并在底面开蝴蝶榫槽。"""
     b = plate.bounding_box()
     lo = np.floor(np.array(b[:2]))
@@ -1083,6 +1180,8 @@ def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre
         spot = split.label_spot(t, free, lo, lay)
         if spot:
             slots.append(split.number(t.no).mirror((1, 0)).extrude(1.4).translate((*spot, -1.0)))
+        if holes is not None:
+            slots.append(holes)
         if slots:
             m -= Manifold.batch_boolean(slots, OpType.Add)
         for d, q, p in things:                                    # 别的块上的摆件压过拼缝时，给它让位
@@ -1099,6 +1198,8 @@ def cut_tiles(ls, usable, spec, plate, solids, marks, body, under, theme, centre
             line = line - q[0] if owner(lay, q[1]).no != t.no else line
         bits = [q for q in line.decompose() if q.volume() > 0.6] if not line.is_empty() else []
         line = Manifold.batch_boolean(bits, OpType.Add) - big if bits else Manifold()
+        if holes is not None and not line.is_empty():
+            line -= holes
         full = big
         if not line.is_empty():
             full = (big + line.translate((0, 0, -0.1)) + line).simplify(0.01)
@@ -1211,7 +1312,7 @@ def edge_distance(section, p):
 def package(out, title, drawn, theme, files, info, cfg):
     """代打资料：说明页、STL、试配件。"""
     S, T, rows = cfg["stand"], info["T"], info["rows"]
-    tiled = len(rows) > 1
+    tiled = len(info["marks"]) > 0
     image, spots = order.render([m for m, _ in drawn], [c for _, c in drawn])
     labels = ""
     if tiled:
@@ -1227,6 +1328,10 @@ def package(out, title, drawn, theme, files, info, cfg):
 <li>把 {info['keys']} 片蝴蝶榫敲进底面的槽里（keys.stl 里多给了 2 片）。太紧就轻轻打磨榫片。</li>
 <li>拼缝和榫片涂胶（PLA、PETG 可用环氧胶或氰基丙烯酸酯胶），压平放干再翻面。</li>
 <li>搬动时托住整个底面，不要只提一角。</li></ol>""" if tiled else ""
+    if info.get("plugs"):
+        joint += f"""<h2>插装摆件</h2><ul><li>共：{info['plugs']}。props_*.stl 已排好盘，按颜色分开，每盘打 1 份；props 文件夹里是单件，补打时用。</li>
+<li>摆件底片朝下放在热床上打印，底片是 2 mm 厚的圆角片。对照上图插进底板上形状相同的插座。</li>
+<li>先不涂胶试插，位置和朝向确认后，在插座里点一滴胶。太紧就打磨底片边缘。</li></ul>"""
     page = f"""<!DOCTYPE html><html lang="zh-CN"><meta charset="utf-8"><title>{html.escape(title)} 底座打印说明</title>
 <style>body{{font:14px/1.65 system-ui,"Microsoft YaHei",sans-serif;max-width:820px;margin:24px auto;padding:0 16px;color:#1d2329;background:#fff}}h1{{font-size:22px}}h2{{font-size:16px;margin-top:24px}}
 table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #cfd5da;padding:5px 8px;text-align:left}}tr,.pic{{break-inside:avoid}}.pic{{position:relative}}img{{width:100%;display:block}}
@@ -1243,10 +1348,10 @@ table{{border-collapse:collapse;width:100%}}td,th{{border:1px solid #cfd5da;padd
 <li>底面朝下打印，文件已摆好。底板面积较大，请注意防翘边{'，翘曲会让拼缝不平' if tiled else ''}。</li>
 {'<li>底面的榫槽是 2.8 mm 深的浅槽，跨度小，不需要加支撑。</li>' if tiled else ''}
 <li>接触积木的表面请去除毛刺。</li></ul>
-<h2>试配件</h2><p>fit_test/contact.stl：从底座截下的一处接触面，建议先打出来试贴合。{'fit_test/joint.stl：两小块加一片榫，用来试接头松紧。' if tiled else ''}</p>
+<h2>试配件</h2><p>fit_test/contact.stl：从底座截下的一处接触面，建议先打出来试贴合。{'fit_test/joint.stl：两小块加一片榫，用来试接头松紧。' if tiled else ''}{'fit_test/socket.stl：一个插座加一件摆件，用来试插装松紧。' if info.get('plugs') else ''}</p>
 <h2>说明</h2><p>按接触力分析，模型在底座上约可承受 {info['safe']:.0f}° 倾斜，连同底座约 {info['tip']:.0f}°{'（接头粘牢后）' if tiled else ''}。重心按零件表面积估算，没有做强度仿真，也未经实物验证。第一次放模型时请用手扶住。</p></html>"""
     (out / "order_sheet.html").write_text(page, "utf-8")
-    tests = ["contact.stl"] + (["joint.stl"] if tiled and info["keys"] else [])
+    tests = ["contact.stl"] + (["joint.stl"] if tiled and info["keys"] else []) + (["socket.stl"] if info.get("plugs") else [])
     with zipfile.ZipFile(out / "order.zip", "w", zipfile.ZIP_DEFLATED) as f:
         for n in (*files, "order_sheet.html", "preview.html", *(f"fit_test/{t}" for t in tests)):
             f.write(out / n, n)

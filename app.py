@@ -56,7 +56,8 @@ def settings(q):
     st.update({k: number(q, k, n) for k, n in (("pitch", "抬头角度"), ("roll", "侧倾角度"), ("yaw", "朝向"),
                                                ("lift", "离台高度"), ("embed", "嵌入深度"),
                                                ("stable_angle", "目标倾斜角"), ("friction", "摩擦系数"))},
-              text=q["text"], shape=q["shape"], style=q["style"], theme=q["theme"], tiles=q["tiles"].strip() or "auto", strap_slots=bool(q["strap_slots"]), margin=number(q, "margin", "四周加宽"), decor=q["decor"])
+              text=q["text"], shape=q["shape"], style=q["style"], theme=q["theme"], tiles=q["tiles"].strip() or "auto", strap_slots=bool(q["strap_slots"]), margin=number(q, "margin", "四周加宽"), decor=q["decor"],
+              decor_theme=q["decor_theme"], decor_mount=q["decor_mount"])
     cfg["wrap"]["box"] = q["box"]
     cfg["output"]["dir"] = str(HERE / "output")
     return cfg
@@ -106,6 +107,7 @@ def decorate(q, body):
     try:
         want = json.loads(body)
         top, out = float(want["top"]), []
+        look = decor.theme_of(want.get("theme", "auto"), want.get("scene", "plain"))["colours"]
         for d in decor.parse(want["items"]):
             m = decor.make(d).trim_by_plane((0, 0, 1), 0).translate((0, 0, top))
             g = m.to_mesh()
@@ -115,7 +117,7 @@ def decorate(q, body):
             hull = m.project().hull().simplify(0.3).to_polygons()[0] if d["type"] != "fence" else []
             out.append(dict(pos=base64.b64encode(p.tobytes()).decode(), qlo=lo.tolist(), qs=step,
                             idx=base64.b64encode(np.asarray(g.tri_verts).astype("<u4").tobytes()).decode(),
-                            color=decor.COLOURS[decor.group(d)], high=float(v[:, 2].max() - top),
+                            color=look[decor.group(d)], high=float(v[:, 2].max() - top),
                             hull=np.round(hull, 1).tolist()))
     except decor.DecorError as e:
         raise ls.UserError(str(e))
@@ -161,8 +163,8 @@ class Handler(BaseHTTPRequestHandler):
                         cell_size=t["cell_size"], strut=t["strut"], extra_wall=t["extra_wall"],
                         pads=BASE["pads"]["enable"], gap=BASE["pads"]["gap"], mode=BASE["mode"],
                         **{k: BASE["stand"][k] for k in ("pitch", "roll", "yaw", "lift", "text", "shape", "theme",
-                                                         "style", "strap_slots", "margin", "tiles", "embed", "stable_angle", "friction")})
-            self.reply(200, ls.viewer_page(app=init).encode(), "text/html; charset=utf-8")
+                                                         "style", "strap_slots", "margin", "decor_theme", "decor_mount", "tiles", "embed", "stable_angle", "friction")})
+            self.reply(200, ls.viewer_page(app=init, decor=decor.catalogue()).encode(), "text/html; charset=utf-8")
         elif self.path.startswith("/zip/") and urllib.parse.unquote(self.path[5:]) in ZIPS:
             self.reply(200, ZIPS[urllib.parse.unquote(self.path[5:])], "application/zip",
                        [("Content-Disposition",

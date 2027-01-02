@@ -882,9 +882,9 @@ def view_data(title, view, shells=(), axes=(0, 1, 2), z=0, grams=0, gap=0, fragi
                 model=[dict(color=[c >> 16, c >> 8 & 255, c & 255], hot=h, **pack(v)) for v, c, h in model])
 
 
-def viewer_page(data=None, app=None):
+def viewer_page(data=None, app=None, decor=None):
     page = (Path(__file__).parent / "viewer.html").read_text("utf-8")
-    for tag, value in (("APP", app), ("DATA", data)):
+    for tag, value in (("APP", app), ("DATA", data), ("DECOR", decor)):
         text = json.dumps(value, ensure_ascii=False).replace("<", "\\u003c")
         page = page.replace(f"/*{tag}*/null/*END*/", text, 1)
     return page
@@ -1126,6 +1126,8 @@ def main():
     a.add_argument("--support", help="底座：支撑方式 auto/parked/saddle/branch/posts")
     a.add_argument("--margin", type=float, help="底座：四周加宽（毫米）")
     a.add_argument("--decor", help="底座：装饰布置文件（界面里保存的 .json）")
+    a.add_argument("--decor-theme", help="底座：装饰主题 auto/garden/plaza/castle/base/space/harbor/street/farm/winter/zen")
+    a.add_argument("--decor-mount", choices=["fixed", "plug"], help="底座：摆件和底板一体，或单独打印后插装")
     a.add_argument("--tiles", help="底座：底板拼接 auto / off / 3x2")
     a.add_argument("--embed", type=float, help="底座：嵌入深度（毫米），0 为自动")
     a.add_argument("--set", help="套装编号，如 7140-1")
@@ -1152,10 +1154,15 @@ def main():
             if getattr(o, k) is not None:
                 cfg["stand"][k] = getattr(o, k)
         if o.decor:
+            import decor
             try:
-                cfg["stand"]["decor"] = json.loads(Path(o.decor).read_text("utf-8-sig"))
+                extra, cfg["stand"]["decor"] = decor.unpack(json.loads(Path(o.decor).read_text("utf-8-sig")))
+                cfg["stand"].update(extra)
             except (OSError, ValueError) as e:
                 raise UserError(f"读不了装饰布置 {o.decor}：{e}")
+        for k in ("decor_theme", "decor_mount"):
+            if getattr(o, k):
+                cfg["stand"][k] = getattr(o, k)
         if o.support:
             cfg["stand"]["style"] = o.support
         if o.set:

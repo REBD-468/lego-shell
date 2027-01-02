@@ -27,6 +27,9 @@ tiles = "auto"           # 底板拼接："auto" 放不下时自动分块，"off
 key_gap = 0.12           # 蝴蝶榫每边的间隙，先打 fit_test/joint.stl 试松紧
 margin = 0               # 底板四周再加宽多少，想加围栏和摆件时建议 25 以上
 decor = []               # 装饰布置，一般用界面里的编辑器生成；也可用 --decor 布置.json
+decor_theme = "auto"     # 装饰主题：auto 跟随场景，garden 庭园，plaza 广场，castle 城堡，base 军事基地，space 太空基地，
+                         # harbor 港口，street 城市街道，farm 乡野，winter 冬日，zen 日式庭院
+decor_mount = "fixed"    # 摆件：fixed 和底板一体，plug 单独打印后插进底板（围栏始终一体）
 strap_slots = false      # 两侧加绑带槽，搬运时可以用魔术贴带固定
 
 [model]

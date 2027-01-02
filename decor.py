@@ -10,12 +10,59 @@ from manifold3d import CrossSection, JoinType, Manifold, OpType
 
 SINK = 2.0        # 往底板里扎这么深，和底板连成一体
 MAX_ITEMS = 300
-FENCES = {"iron": "铁艺栏杆", "wood": "木栅栏", "wall": "石墙", "balustrade": "石柱栏杆", "rail": "护栏"}
+FENCES = {"iron": "铁艺栏杆", "wood": "木栅栏", "wall": "石墙", "balustrade": "石柱栏杆", "rail": "护栏", "tech": "桁架护栏"}
 ITEMS = {"tree": "树", "pine": "松树", "hedge": "绿篱", "lamp": "路灯", "pillar": "石柱", "flag": "旗杆", "bench": "长椅",
          "fountain": "喷泉", "arch": "拱门", "steps": "台阶", "sign": "说明牌", "crate": "木箱", "sandbag": "沙袋",
-         "cone": "锥桶", "rock": "石头"}
-GREEN = {"tree", "pine", "hedge"}
-COLOURS = {"deco": (176, 168, 150), "plant": (74, 138, 72)}
+         "cone": "锥桶", "rock": "石头", "torch": "火把", "beacon": "信标灯", "dish": "雷达天线", "dome": "穹顶舱",
+         "crystal": "晶体", "barrel": "木桶", "bollard": "系缆桩", "lighthouse": "灯塔", "signal": "红绿灯",
+         "hydrant": "消防栓", "snowman": "雪人", "lantern": "石灯笼", "torii": "鸟居"}
+GREEN = {"tree", "pine", "hedge", "crystal"}
+SMALL = {"rock", "crate", "barrel", "bench", "sandbag", "cone", "hydrant"}      # 小物件单独一种颜色
+GROUPS = ("deco", "prop", "plant")
+ROLE = {"lamp": "light", "torch": "light", "beacon": "light", "lantern": "light",
+        "flag": "tall", "pillar": "tall", "dish": "tall", "lighthouse": "tall", "signal": "tall",
+        "tree": "green", "pine": "green", "crystal": "green", "hedge": "edge", "sandbag": "edge",
+        "bench": "seat", "crate": "seat", "rock": "small", "cone": "small", "barrel": "small", "bollard": "small", "hydrant": "small",
+        "fountain": "feature", "dome": "feature", "snowman": "feature", "arch": "gate", "torii": "gate"}
+
+
+def _theme(name, fence, height, gap, ring, deco, prop, plant, **roles):
+    """ring: 一键布置时沿边依次摆的东西；roles: 换主题时，同一类摆件换成什么。"""
+    return dict(name=name, fence=fence, h=height, gap=gap, ring=ring.split(), roles=roles, colours=dict(deco=deco, prop=prop, plant=plant))
+
+
+THEMES = {
+    "garden": _theme("庭园", "iron", 16, 34, "lamp hedge tree hedge", (84, 92, 90), (150, 146, 138), (74, 138, 72), light="lamp", tall="pillar",
+                     green="tree", edge="hedge", seat="bench", small="rock", feature="fountain", gate="arch"),
+    "plaza": _theme("广场", "balustrade", 16, 46, "lamp bench hedge bench", (200, 190, 168), (138, 104, 74), (88, 142, 80), light="lamp", tall="pillar",
+                    green="tree", edge="hedge", seat="bench", small="bollard", feature="fountain", gate="arch"),
+    "castle": _theme("城堡", "wall", 18, 46, "torch barrel flag barrel", (148, 144, 136), (140, 98, 60), (72, 112, 66), light="torch", tall="flag",
+                     green="pine", edge="hedge", seat="crate", small="barrel", feature="fountain", gate="arch"),
+    "base": _theme("军事基地", "rail", 16, 42, "crate sandbag cone sandbag", (128, 126, 92), (176, 152, 104), (84, 104, 60), light="lamp", tall="flag",
+                   green="pine", edge="sandbag", seat="crate", small="cone", feature="dome", gate="arch"),
+    "space": _theme("太空基地", "tech", 14, 44, "beacon crystal dish crystal", (206, 212, 220), (150, 158, 170), (72, 178, 208), light="beacon", tall="dish",
+                    green="crystal", edge="crystal", seat="crate", small="barrel", feature="dome", gate="arch"),
+    "harbor": _theme("港口", "rail", 14, 36, "bollard lamp barrel crate", (186, 78, 60), (160, 118, 74), (70, 124, 96), light="lamp", tall="lighthouse",
+                     green="pine", edge="sandbag", seat="crate", small="bollard", feature="lighthouse", gate="arch"),
+    "street": _theme("城市街道", "rail", 12, 42, "lamp hydrant tree bench", (98, 106, 114), (196, 64, 50), (86, 146, 78), light="lamp", tall="signal",
+                     green="tree", edge="hedge", seat="bench", small="hydrant", feature="fountain", gate="arch"),
+    "farm": _theme("乡野", "wood", 14, 38, "pine barrel tree hedge", (156, 112, 70), (146, 142, 134), (92, 142, 66), light="lamp", tall="pine",
+                   green="tree", edge="hedge", seat="bench", small="barrel", feature="rock", gate="arch"),
+    "winter": _theme("冬日", "wood", 14, 42, "pine lamp snowman pine", (236, 240, 244), (132, 94, 64), (44, 104, 80), light="lamp", tall="pine",
+                     green="pine", edge="hedge", seat="bench", small="rock", feature="snowman", gate="arch"),
+    "zen": _theme("日式庭院", "wood", 12, 42, "lantern rock pine hedge", (178, 70, 54), (146, 146, 142), (78, 124, 72), light="lantern", tall="lantern",
+                  green="pine", edge="hedge", seat="bench", small="rock", feature="torii", gate="torii"),
+}
+SCENE = {"plain": "garden", "apron": "base", "carrier": "base", "spaceport": "space", "road": "street", "moon": "space", "sea": "harbor"}
+MOUNTS = {"fixed": "和底板一体", "plug": "插装"}
+SEAT = 0.2        # 插座每边的间隙
+
+
+def theme_of(name, scene):
+    """装饰主题；auto 时跟随底座场景。"""
+    if name != "auto" and name not in THEMES:
+        raise DecorError(f"装饰主题只能是 auto、{'、'.join(THEMES)}")
+    return THEMES[SCENE.get(scene, "garden") if name == "auto" else name]
 
 
 class DecorError(Exception):
@@ -101,6 +148,55 @@ def item(kind):
         return union([*bags, box(30, 5, 1 + SINK, foot)])
     if kind == "cone":
         return union([box(11, 11, 1.6 + SINK, foot), cyl(13, 4, 1.2, 1.5)])
+    if kind == "torch":
+        return union([cyl(3 + SINK, 4, z=foot), cyl(20, 1.8, z=0), cyl(4, 1.8, 4.6, 19), cyl(2, 4.6, z=22.9), cyl(8, 3.4, 0.6, 24.8, 12)])
+    if kind == "beacon":
+        return union([cyl(4 + SINK, 5, z=foot, n=6), cyl(18, 2.2, z=3), cyl(2, 2.2, 4, 20), cyl(5, 4, z=21.9), cyl(2.5, 4, 1.5, 26.8)])
+    if kind == "dish":
+        return union([cyl(3 + SINK, 7, z=foot, n=8), cyl(4, 7, 3, 2.9, 8), cyl(10, 2.6, z=6),
+                      cyl(8, 2.6, 10.6, 15, 48) - cyl(7.2, 1.4, 9.4, 16.4, 48), cyl(10, 1.2, z=15), Manifold.sphere(1.9, 20).translate((0, 0, 25.5))])
+    if kind == "dome":
+        ball = Manifold.sphere(13, 64).trim_by_plane((0, 0, 1), 0)
+        ribs = union([box(27, 1.4, 14).rotate((0, 0, 45.0 * k)) for k in range(4)]) ^ Manifold.sphere(13.7, 64)
+        return union([cyl(2 + SINK, 15, z=foot, n=48), ball.translate((0, 0, 1.5)), ribs.translate((0, 0, 1.5)),
+                      prism(poly((-4, foot), (4, foot), (4, 6), (2, 9), (-2, 9), (-4, 6)), 5).translate((0, -14, 0))])
+    if kind == "crystal":
+        def spike(h, r, tilt, turn, x):
+            return (cyl(h * .7, r, z=-4, n=6) + cyl(h * .3, r, 0.5, h * .7 - 4.01, 6)).rotate((0, tilt, turn)).translate((x[0], x[1], 0))
+        m = union([spike(27, 3.6, 4, 20, (0, 0)), spike(20, 2.8, 22, 10, (3, 1)), spike(17, 2.6, 24, 140, (-2.5, 2)), spike(15, 2.4, 26, 255, (0, -3)),
+                   cyl(2.5 + SINK, 7, 5, foot, 7)])
+        return m.trim_by_plane((0, 0, 1), foot)
+    if kind == "barrel":
+        return union([cyl(7.5 + SINK, 4.8, 5.8, foot), cyl(7, 5.8, 4.8, 5.4), cyl(1.2, 5.9, z=2.2), cyl(1.2, 5.9, z=8.2)])
+    if kind == "bollard":
+        return union([cyl(1.5 + SINK, 5, z=foot), cyl(8, 3, z=0), cyl(2, 3, 5, 7), cyl(1.6, 5, z=8.9), cyl(1.4, 5, 3.2, 10.4)])
+    if kind == "lighthouse":
+        return union([cyl(3 + SINK, 10.5, z=foot, n=8), cyl(38, 8, 5, 2.9, 48), cyl(2.5, 5, 7.5, 40.8, 48), cyl(1.5, 7.5, z=43.2, n=48),
+                      cyl(8, 4.2, z=44.6, n=8), cyl(1.8, 4.2, 6, 51, 8), cyl(5.5, 6, 0.8, 52.7, 8)])
+    if kind == "signal":
+        head = box(6, 6, 17, 27) + Manifold.batch_hull([cyl(0.1, 1.8, z=24.5), box(6, 6, 0.1, 27)]) + box(7.6, 7.6, 1.2, 43.9).translate((0, 0, 0))
+        eyes = union([Manifold.cylinder(1.2, 1.9, 1.9, 24).rotate((90, 0, 0)).translate((0, -2, z)) for z in (30, 35.3, 40.6)])
+        return union([cyl(3 + SINK, 4.5, z=foot), cyl(26, 1.8, z=0), head - union([eyes, eyes.rotate((0, 0, 180))])])
+    if kind == "hydrant":
+        arm = Manifold.cylinder(11, 1.7, 1.7, 24, True).rotate((0, 90, 0)).translate((0, 0, 8.5))
+        return union([cyl(1.6 + SINK, 4.6, z=foot), cyl(11, 3.3, z=0), cyl(1, 3.3, 4, 10), cyl(1, 4, z=10.9), Manifold.sphere(3.4, 32).trim_by_plane((0, 0, 1), 0).translate((0, 0, 11.8)),
+                      cyl(1.5, 1.2, z=14.8, n=6), arm])
+    if kind == "snowman":
+        balls = union([Manifold.sphere(r, 40).translate((0, 0, z)) for r, z in ((8, 5.6), (5.8, 15), (4.4, 22.4))]).trim_by_plane((0, 0, 1), 0)
+        nose = Manifold.cylinder(4, 1.1, 0.5, 12).rotate((90, 0, 0)).translate((0, -3.8, 22.6))
+        return union([balls, cyl(1 + SINK, 6.2, z=foot), cyl(1.2, 5, z=25.4), cyl(5, 3.2, z=26), nose])
+    if kind == "lantern":
+        room = box(8.4, 8.4, 7, 16.4)
+        for turn in (0, 90):
+            room -= prism(poly((-1.8, 17.8), (1.8, 17.8), (1.8, 20.2), (0, 22), (-1.8, 20.2)), 3).translate((0, -4.2, 0)).rotate((0, 0, turn))
+        return union([cyl(3 + SINK, 6.5, z=foot, n=6), cyl(11, 2.6, z=2), Manifold.batch_hull([cyl(0.1, 2.6, z=11), box(9.6, 9.6, 0.1, 15)]), box(9.6, 9.6, 1.5, 15),
+                      room, Manifold.batch_hull([box(8.4, 8.4, 0.1, 23.2), box(13, 13, 0.1, 25.5)]), Manifold.batch_hull([box(13, 13, 0.8, 25.5), box(3, 3, 0.1, 30)]),
+                      cyl(3, 1.6, 0.8, 29.9)])
+    if kind == "torii":
+        legs = [cyl(3 + SINK, 4, z=foot).translate((x, 0, 0)) + cyl(30, 2.4, z=0).translate((x, 0, 0)) for x in (-11.5, 11.5)]
+        beam = prism(poly((-15.5, 22.5), (15.5, 22.5), (15.5, 25.5), (-15.5, 25.5)), 3)
+        top = prism(poly((-14, 29.5), (14, 29.5), (18.5, 34), (18.5, 35.2), (-18.5, 35.2), (-18.5, 34)), 5.5)
+        return union([*legs, beam, top, box(3, 3, 5, 25)])
     rng = np.random.default_rng(5)
     p = rng.normal(size=(26, 3))
     p = p / np.linalg.norm(p, axis=1, keepdims=True) * [9, 7, 8] * rng.uniform(0.8, 1, (26, 1))
@@ -126,6 +222,8 @@ def post(style, h):
         return union([box(8, 8, h + 2 + SINK, f), Manifold.batch_hull([box(8, 8, 0.1, h + 1.9), box(4, 4, 0.1, h + 3.9)])])
     if style == "balustrade":
         return union([box(7, 7, h + 1.5 + SINK, f), cyl(1.5, 2, z=h + 1.4), Manifold.sphere(2.6, 24).translate((0, 0, h + 4.2))])
+    if style == "tech":
+        return union([box(5, 5, h + 1 + SINK, f), Manifold.batch_hull([box(5, 5, 0.1, h + 0.9), box(3, 3, 0.1, h + 1.9)])])
     return cyl(h + 1 + SINK, 2.2, z=f)
 
 
@@ -173,11 +271,19 @@ def panel(style, L, h):
                                                      cyl(t * .25 + .1, 1.2, 2.2, 2 + t * .75, 16))]
         out.append(prism(square(0, h - 3, L, h), 5))
         return union(out)
+    if style == "tech":
+        n = max(1, int(round(L / (h - 4))))
+        w = L / n
+        for k in range(n):
+            parts.append(line2((w * k, 1), (w * (k + .5), h - 2), 1.8))
+            parts.append(line2((w * (k + .5), h - 2), (w * (k + 1), 1), 1.8))
+        parts += [square(0, f, L, 2), square(0, h - 2.4, L, h)]
+        return prism(CrossSection.batch_boolean(parts, OpType.Add) ^ square(0, f, L, h), 2.2)
     bars = [square(0, h * k, L, h * k + 2) for k in (.3, .62, .94)]
     return prism(CrossSection.batch_boolean(bars, OpType.Add), 2.0) + prism(square(0, f, L, 1), 2.4)
 
 
-PITCH = {"iron": 30.0, "wood": 28.0, "wall": 48.0, "balustrade": 42.0, "rail": 18.0}
+PITCH = {"iron": 30.0, "wood": 28.0, "wall": 48.0, "balustrade": 42.0, "rail": 18.0, "tech": 36.0}
 
 
 def fence(d, extra=()):
@@ -264,4 +370,40 @@ def name(d):
 
 
 def group(d):
-    return "plant" if d["type"] in GREEN else "deco"
+    return "plant" if d["type"] in GREEN else "prop" if d["type"] in SMALL else "deco"
+
+
+def unpack(layout):
+    """布置文件可以是单纯的列表，也可以是 {"theme":…, "mount":…, "items":[…]}。返回 (要覆盖的设置, 列表)。"""
+    if isinstance(layout, dict):
+        return {k: layout[v] for k, v in (("decor_theme", "theme"), ("decor_mount", "mount")) if v in layout}, layout.get("items", [])
+    return {}, layout
+
+
+def loose(d):
+    """插装用：不带位置的摆件。脚下是一片 2 mm 厚、比底脚大一圈的圆角底片，平放着打不用支撑。返回 (实体, 底片轮廓)。"""
+    m = make({**d, "x": 0.0, "y": 0.0, "r": 0.0})
+    pad = m.slice(-0.05).hull().offset(2.2, JoinType.Round, 2.0, 32)
+    puck = Manifold.batch_hull([pad.offset(-0.5, JoinType.Round, 2.0, 32).extrude(0.01).translate((0, 0, -SINK)),
+                                pad.extrude(SINK - 0.5).translate((0, 0, 0.5 - SINK))])
+    return m.trim_by_plane((0, 0, 1), -0.01) + puck, pad
+
+
+def place(d, shape):
+    """把 loose() 的结果（实体或轮廓）放到位。"""
+    if isinstance(shape, CrossSection):
+        return shape.rotate(d["r"]).translate((d["x"], d["y"]))
+    return shape.rotate((0, 0, d["r"])).translate((d["x"], d["y"], 0))
+
+
+def catalogue():
+    """界面用的清单：名字、尺寸、主题。"""
+    size = {}
+    for k in ITEMS:
+        m = make(dict(type=k, x=0, y=0, r=0, s=1)).trim_by_plane((0, 0, 1), 0)
+        b, p = m.bounding_box(), np.vstack(m.project().to_polygons())
+        half = np.abs(p).max(0)
+        long = half[0] > 1.5 * half[1]
+        r = float(half[0] if long else np.hypot(*p.T).max())
+        size[k] = [round(r + .5, 1), round(b[5] + 1, 1), round(float(half[1] if long else r) + .5, 1), int(long)]
+    return dict(names=ITEMS, fences=FENCES, size=size, role=ROLE, scene=SCENE, themes=THEMES)

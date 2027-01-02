@@ -62,10 +62,12 @@ main.drop{outline:3px dashed var(--go);outline-offset:-10px}
 </form>
 <div id="deco" hidden>
  <h2>装饰底座</h2>
- <div class="row"><select id="preset" aria-label="一键布置"><option value="">一键布置…</option><option value="garden">庭园：铁栏杆、路灯、树</option><option value="plaza">广场：石栏杆、长椅</option><option value="castle">城堡：石墙、石柱、旗</option><option value="base">基地：护栏、沙袋、木箱</option><option value="farm">乡野：木栅栏、松树</option></select></div>
- <div class="row"><label><span>围栏样式</span><select id="fstyle"><option value="iron">铁艺栏杆</option><option value="wood">木栅栏</option><option value="wall">石墙</option><option value="balustrade">石柱栏杆</option><option value="rail">护栏</option></select></label><label><span>围栏高 mm</span><input id="fh" type="number" min="8" max="60" value="16"></label></div>
+ <div class="row"><label><span>装饰主题</span><select id="decor_theme"></select></label><label><span>摆件做法</span><select id="decor_mount"><option value="fixed">和底板一体</option><option value="plug">单独打印，插装</option></select></label></div>
+ <label class="chk"><input type="checkbox" id="swap" checked>换主题时，已放的装饰一起换</label>
+ <button type="button" id="auto" class="plain">按主题一键布置</button>
+ <div class="row"><label><span>围栏样式</span><select id="fstyle"></select></label><label><span>围栏高 mm</span><input id="fh" type="number" min="8" max="60" value="16"></label></div>
  <div class="row seg"><button type="button" id="fring">沿边一圈围栏</button><button type="button" data-t="fence">自己画围栏</button></div>
- <div class="pal" id="pal"></div>
+ <div class="pal" id="pal"></div><label class="chk"><input type="checkbox" id="allp">显示全部摆件</label>
  <div id="tip" class="cap"></div>
  <div id="one" hidden><b id="oname"></b>
   <div class="row"><label id="orow"><span>旋转<b id="ov"></b></span><input type="range" id="orot" min="0" max="345" step="15"></label><label id="osow"><span>大小<b id="os"></b></span><input type="range" id="oscale" min="60" max="300" step="10"></label></div>
@@ -89,7 +91,7 @@ main.drop{outline:3px dashed var(--go);outline-offset:-10px}
 </div></aside>
 <main id="stage"><canvas id="c"></canvas><div id="band" hidden></div><div id="hint">选择或拖入模型文件，然后点“生成”</div></main>
 <script>
-const APP=/*APP*/null/*END*/, DATA=/*DATA*/null/*END*/;
+const APP=/*APP*/null/*END*/, DATA=/*DATA*/null/*END*/, DECOR=/*DECOR*/null/*END*/;
 const $=id=>document.getElementById(id), cv=$('c'), gl=cv.getContext('webgl2',{antialias:true});
 if(!gl)$('hint').textContent='这个浏览器不支持 WebGL 2，无法显示预览';
 const VS=`#version 300 es
@@ -126,7 +128,7 @@ gl.uniformMatrix4fv(U.m,false,m);gl.uniform3fv(U.eye,e);gl.uniform3fv(U.lo,scene
 const ax=+$('cutaxis').value,cp=[0,0,0,1e9],ct=$('cut').value/100;if(ct<1){cp[ax]=1;cp[3]=scene.lo[ax]+(scene.hi[ax]-scene.lo[ax])*ct}
 const X=$('explode').value/100,al=$('alpha').value/100,go=(g,o,c,l)=>{gl.uniform3fv(U.off,o);gl.uniform4f(U.col,g.color[0]/255,g.color[1]/255,g.color[2]/255,c);gl.uniform4fv(U.clip,l);gl.bindVertexArray(g.a);gl.drawElements(gl.TRIANGLES,g.n,gl.UNSIGNED_INT,0)};
 gl.disable(gl.BLEND);gl.depthFunc(gl.LESS);if($('s0').checked)scene.model.forEach(g=>go(g.hot&&$('hot').checked?{...g,color:[230,30,60]}:g,[0,0,0],2,[0,0,0,1e9]));
-const P=scene.parts.filter(p=>!(ED.live(X)&&/(^|_)(deco|plant)$/.test(p.name))&&$(p.side=='upper'?'s1':'s2').checked),all=c=>P.forEach(p=>go(p,p.offset.map(v=>v*X),c,cp));
+const P=scene.parts.filter(p=>!(ED.live(X)&&/(^|_)(deco|prop|plant)$/.test(p.name))&&$(p.side=='upper'?'s1':'s2').checked),all=c=>P.forEach(p=>go(p,p.offset.map(v=>v*X),c,cp));
 if(al>=1)all(1);else if(al>0){gl.colorMask(false,false,false,false);all(1);gl.colorMask(true,true,true,true);gl.depthFunc(gl.EQUAL);gl.enable(gl.BLEND);all(al)}
 if(APP&&box.some((v,i)=>v!=i%2)){gl.depthFunc(gl.LEQUAL);gl.disable(gl.BLEND);const b=box.map((v,i)=>{const k=i>>1;return scene.mlo[k]+(scene.mhi[k]-scene.mlo[k])*v}),V=[];
 for(let k=0;k<3;k++)for(const p of[0,1])for(const q of[0,1])for(const s of[0,1]){const w=[0,0,0];w[k]=b[k*2+s];const u=(k+1)%3,t=(k+2)%3;w[u]=b[u*2+p];w[t]=b[t*2+q];V.push(...w)}
@@ -145,17 +147,19 @@ box=n;info();draw()};
 cv.onpointermove=e=>{if(ED.move(e))return;if(start){bandAt(e);return}const o=ptr.get(e.pointerId);if(!o)return;const dx=e.clientX-o[0],dy=e.clientY-o[1];if(ptr.size==2){const h=[...ptr].find(v=>v[0]!=e.pointerId)[1],D=(a,b)=>Math.hypot(a[0]-b[0],a[1]-b[1]);cam.d*=D(o,h)/Math.max(D([e.clientX,e.clientY],h),1)}
 else if(e.buttons&2||e.shiftKey){const{x,y}=basis(),s=cam.d*.73/cv.clientHeight;cam.t=cam.t.map((v,i)=>v-x[i]*dx*s+y[i]*dy*s)}else{cam.az-=dx*.008;cam.el=Math.max(-1.5,Math.min(1.5,cam.el+dy*.008))}ptr.set(e.pointerId,[e.clientX,e.clientY]);draw()};
 cv.oncontextmenu=e=>e.preventDefault();cv.addEventListener('wheel',e=>{e.preventDefault();cam.d=Math.max(cam.r*.3,Math.min(cam.r*12,cam.d*Math.exp(e.deltaY*.001)));draw()},{passive:false});
-const NAMES={tree:'树',pine:'松树',hedge:'绿篱',lamp:'路灯',pillar:'石柱',flag:'旗杆',bench:'长椅',fountain:'喷泉',arch:'拱门',steps:'台阶',sign:'说明牌',crate:'木箱',sandbag:'沙袋',cone:'锥桶',rock:'石头'};
+const NAMES=DECOR?DECOR.names:{};
 const ED={items:[],mesh:[],hist:[],cur:-1,tool:null,draft:[],drag:null,at:null,seq:0,edit:null,room:null,applying:false,
 live(X){return APP&&this.edit&&X==0},
 onshow(d){this.edit=d.edit||null;this.room=d.edit?new Uint8Array(bytes(d.edit.room)):null;$('deco').hidden=!(APP&&d.edit);if(d.edit)this.sync();this.ui()},
 reset(){this.items=[];this.hist=[];this.cur=-1;this.tool=null;this.draft=[];this.dirty(false)},
 applied(){this.applying=false;this.dirty(false)},
 dirty(b){$('apply').classList.toggle('dirty',b);$('apply').textContent=b?'应用到 STL（有改动）':'应用到 STL'},
-push(){this.hist.push(JSON.stringify(this.items));if(this.hist.length>60)this.hist.shift()},
+key(){const t=$('decor_theme').value;return t=='auto'?DECOR.scene[$('theme').value]||'garden':t},
+look(){return DECOR.themes[this.key()]},
+push(t){this.hist.push(JSON.stringify([this.items,t??$('decor_theme').value]));if(this.hist.length>60)this.hist.shift()},
 change(){this.dirty(true);this.ui();return this.sync()},
 free(m){if(m&&m.a){gl.deleteVertexArray(m.a);m.bs.forEach(b=>gl.deleteBuffer(b))}},
-async sync(){const n=++this.seq;if(!this.edit||!gl)return;let j;try{const r=await fetch('/decor',{method:'POST',body:JSON.stringify({top:this.edit.top,items:this.items})});j=await r.json()}catch(e){j={error:'连接不上本地程序'}}
+async sync(){const n=++this.seq;if(!this.edit||!gl)return;let j;try{const r=await fetch('/decor',{method:'POST',body:JSON.stringify({top:this.edit.top,items:this.items,theme:$('decor_theme').value,scene:$('theme').value})});j=await r.json()}catch(e){j={error:'连接不上本地程序'}}
 if(n!=this.seq)return;if(j.error){this.say(j.error);return}this.mesh.forEach(m=>this.free(m));this.mesh=j.items.map(upload);this.ui();draw()},
 space(x,y){const e=this.edit,i=Math.round((x-e.lo[0])/e.step),k=Math.round((y-e.lo[1])/e.step);return i<0||k<0||i>=e.n[0]||k>=e.n[1]?0:this.room[i*e.n[1]+k]},
 fits(i,dx=0,dy=0){const d=this.items[i],m=this.mesh[i];if(!m||!d)return true;if(d.type=='fence'){let a=0,b=0;const P=d.closed?[...d.pts,d.pts[0]]:d.pts;for(let k=1;k<P.length;k++){const p=P[k-1],q=P[k],L=Math.hypot(q[0]-p[0],q[1]-p[1]);for(let t=0;t<=L;t+=3){b++;if(this.space(p[0]+(q[0]-p[0])*t/L+dx,p[1]+(q[1]-p[1])*t/L+dy)>=d.h)a++}}return a>=.75*b}
@@ -180,25 +184,29 @@ $('tip').textContent=this.note||(this.tool=='fence'?(this.draft.length?'继续�
 $('one').hidden=!d;if(d){const f=d.type=='fence';$('oname').textContent=f?'围栏':NAMES[d.type];$('orow').hidden=$('osow').hidden=f;if(!f){$('orot').value=((d.r%360)+360)%360;$('ov').textContent=d.r+'°';$('oscale').value=d.s*100;$('os').textContent=Math.round(d.s*100)+'%'}}},
 set(k,val){const d=this.items[this.cur];if(!d)return;this.push();d[k]=val;this.last={r:d.r,s:d.s};this.change()},
 remove(){if(this.cur<0)return;this.push();this.items.splice(this.cur,1);this.cur=-1;this.change()},
-undo(){if(this.hist.length){this.items=JSON.parse(this.hist.pop());this.cur=-1;this.change()}},
+undo(){if(this.hist.length){[this.items,$('decor_theme').value]=JSON.parse(this.hist.pop());this.cur=-1;this.palette();this.change()}},
 ring(style,h){const R=this.edit.ring,out=[];let run=[],all=true;const end=()=>{run=run.slice(2,-2);if(run.length>1){const P=[run[0]];for(let i=1;i<run.length-1;i++)if(run[i].v)P.push(run[i]);P.push(run[run.length-1]);let L=0;for(let i=1;i<P.length;i++)L+=Math.hypot(P[i][0]-P[i-1][0],P[i][1]-P[i-1][1]);if(L>14)out.push({type:'fence',style,h,closed:false,pts:P.map(p=>[p[0],p[1]])})}run=[]};
 const ok=(x,y)=>[[0,0],[2.4,0],[-2.4,0],[0,2.4],[0,-2.4]].every(([a,b])=>this.space(x+a,y+b)>=h);
 const S=[];for(let i=0;i<R.length;i++){const a=R[i],b=R[(i+1)%R.length],L=Math.hypot(b[0]-a[0],b[1]-a[1]),n=Math.max(1,Math.round(L/2.5));for(let k=0;k<n;k++){const p=[a[0]+(b[0]-a[0])*k/n,a[1]+(b[1]-a[1])*k/n];p.v=!k;p.ok=ok(...p);p.n=[-(b[1]-a[1])/L,(b[0]-a[0])/L];S.push(p)}}
 all=S.every(p=>p.ok);if(all)return[[{type:'fence',style,h,closed:true,pts:R}],S];const s0=S.findIndex(p=>!p.ok);for(let i=1;i<=S.length;i++){const p=S[(s0+i)%S.length];if(p.ok)run.push(p);else end()}end();return[out,S]},
-preset(k){const[style,h,gap,kinds]={garden:['iron',16,34,['lamp','hedge','tree','hedge']],plaza:['balustrade',16,46,['lamp','bench','hedge','bench']],castle:['wall',18,70,['pillar','flag']],base:['rail',16,42,['crate','sandbag','cone','sandbag']],farm:['wood',14,38,['pine','rock','tree','hedge']]}[k];this.push();const[F,S]=this.ring(style,h);if(!F.length){this.hist.pop();this.say('四周空位太窄，放不下围栏。把上面的“四周加宽”设为 30 左右，重新生成后再试。');return}
-const R={lamp:[6,50],hedge:[13,11],tree:[10,33],bench:[13,15],pillar:[8,32],flag:[6,77],crate:[9,13],sandbag:[18,13],cone:[7,15],pine:[10,39],rock:[9,8]},put=[];let walk=gap/2,n=0;for(let i=0;i<S.length;i++){const p=S[i],q=S[(i+1)%S.length];walk+=Math.hypot(q[0]-p[0],q[1]-p[1]);if(walk<gap)continue;const t=kinds[n%kinds.length],[r,hh]=R[t],long=['hedge','bench','sandbag'].includes(t),dd=7+(long?6:Math.min(r,11)),x=p[0]+p.n[0]*dd,y=p[1]+p.n[1]*dd,tx=p.n[1],ty=-p.n[0];let good=p.ok;for(let a=0;a<12&&good;a++){const c=Math.cos(a*Math.PI/6),s=Math.sin(a*Math.PI/6),w=long?6:r;good=this.space(x+tx*c*r+p.n[0]*s*w,y+ty*c*r+p.n[1]*s*w)>=hh}good=good&&put.every(o=>Math.hypot(o.x-x,o.y-y)>r+o.q+2);if(good){let a=Math.round(Math.atan2(ty,tx)*180/Math.PI);if(t=='bench')a+=180;put.push({type:t,x:Math.round(x*2)/2,y:Math.round(y*2)/2,r:((a%360)+360)%360,s:1,q:r});walk=0;n++}}
+roomy(t,x,y,deg,s){const[r,h,w]=DECOR.size[t],R=deg*Math.PI/180,C=Math.cos(R),D=Math.sin(R);if(this.space(x,y)<h*s)return false;for(let a=0;a<16;a++){const u=Math.cos(a*Math.PI/8)*r*s,v=Math.sin(a*Math.PI/8)*w*s;if(this.space(x+u*C-v*D,y+u*D+v*C)<h*s)return false}return true},
+palette(){const T=this.look(),own=new Set([...T.ring,...Object.values(T.roles),'sign','steps']),all=$('allp').checked;$('fstyle').value=T.fence;$('fh').value=T.h;document.querySelectorAll('#pal [data-t]').forEach(b=>b.hidden=!all&&!own.has(b.dataset.t));const o=$('decor_theme').options[0];o.textContent=`跟随场景（${DECOR.themes[DECOR.scene[$('theme').value]||'garden'].name}）`},
+retheme(){const T=this.look();this.palette();if(!$('swap').checked||!this.items.length||!this.edit)return this.change();let tight=0;this.items=this.items.map(d=>{if(d.type=='fence')return{...d,style:T.fence};const role=d.role||DECOR.role[d.type];if(!role)return d;const t=T.roles[role],s0=d.s0||d.s;for(const[k,s]of[[t,s0],[t,s0*.85],[t,s0*.7],[T.roles.small,1]])if(s>=.6&&this.roomy(k,d.x,d.y,d.r,s))return{...d,type:k,s:Math.round(s*100)/100,s0,role};tight++;return{...d,type:t,s:s0,s0,role}});this.cur=-1;this.change();this.say(`已换成“${T.name}”风格${tight?`，有 ${tight} 件位置不够，标红的请挪一下`:''}。按“撤销”可以换回去。`)},
+preset(){const T=this.look(),gap=T.gap,kinds=T.ring;this.push();const[F,S]=this.ring(T.fence,T.h);if(!F.length){this.hist.pop();this.say('四周空位太窄，放不下围栏。把上面的“四周加宽”设为 30 左右，重新生成后再试。');return}
+const put=[];let walk=gap/2,n=0;for(let i=0;i<S.length;i++){const p=S[i],q=S[(i+1)%S.length];walk+=Math.hypot(q[0]-p[0],q[1]-p[1]);if(walk<gap||!p.ok)continue;const a=Math.atan2(-p.n[0],p.n[1])*180/Math.PI;for(let c=0;c<kinds.length;c++){const t=kinds[(n+c)%kinds.length],[r,,w]=DECOR.size[t],dd=8+Math.min(w,11),x=p[0]+p.n[0]*dd,y=p[1]+p.n[1]*dd;if(!this.roomy(t,x,y,a,1)||!put.every(o=>Math.hypot(o.x-x,o.y-y)>r+o.q+2))continue;const d=Math.round(a)+(t=='bench'?180:0);put.push({type:t,x:Math.round(x*2)/2,y:Math.round(y*2)/2,r:((d%360)+360)%360,s:1,q:r});walk=0;n+=c+1;break}}
 this.items=[...F,...put.map(({q,...o})=>o)];this.cur=-1;this.change();if(!put.length)this.say('只放下了围栏。想加路灯、树等摆件，把“四周加宽”设为 30 左右再生成。')}};
 function inside(P,x,y){let c=false;for(let i=0,j=P.length-1;i<P.length;j=i++)if((P[i][1]>y)!=(P[j][1]>y)&&x<(P[j][0]-P[i][0])*(y-P[i][1])/(P[j][1]-P[i][1])+P[i][0])c=!c;return c}
 function near(a,b,p){const dx=b[0]-a[0],dy=b[1]-a[1],t=Math.max(0,Math.min(1,((p[0]-a[0])*dx+(p[1]-a[1])*dy)/(dx*dx+dy*dy||1)));return Math.hypot(a[0]+dx*t-p[0],a[1]+dy*t-p[1])}
-if(APP){for(const[k,n]of Object.entries(NAMES)){const b=document.createElement('button');b.type='button';b.dataset.t=k;b.textContent=n;$('pal').append(b)}
+if(APP){for(const[k,t]of[['auto',{name:'跟随场景'}],...Object.entries(DECOR.themes)])$('decor_theme').add(new Option(t.name,k));for(const[k,n]of Object.entries(DECOR.fences))$('fstyle').add(new Option(n,k));for(const[k,n]of Object.entries(NAMES)){const b=document.createElement('button');b.type='button';b.dataset.t=k;b.textContent=n;$('pal').append(b)}
 document.querySelectorAll('#deco [data-t]').forEach(b=>b.onclick=()=>ED.pick(b.dataset.t));
-$('preset').onchange=e=>{if(e.target.value)ED.preset(e.target.value);e.target.value=''};$('fring').onclick=()=>{const[F]=ED.ring($('fstyle').value,+$('fh').value||16);if(!F.length){ED.say('四周空位太窄，放不下围栏。把“四周加宽”设为 15 以上，重新生成后再试。');return}ED.push();ED.items.push(...F);ED.change()};
+let was=APP.decor_theme;$('decor_theme').onfocus=e=>was=e.target.value;$('decor_theme').onchange=e=>{ED.push(was);was=e.target.value;ED.retheme()};$('theme').onchange=()=>{if($('decor_theme').value!='auto')ED.palette();else{ED.push();ED.retheme()}};$('decor_mount').onchange=()=>{ED.dirty(true);ED.say($('decor_mount').value=='plug'?'摆件会单独排成打印盘，底板上留出 2 mm 深的插座；围栏仍和底板一体。':'摆件和底板一起打印。')};$('allp').onchange=()=>ED.palette();$('auto').onclick=()=>ED.preset();$('fring').onclick=()=>{const[F]=ED.ring($('fstyle').value,+$('fh').value||16);if(!F.length){ED.say('四周空位太窄，放不下围栏。把“四周加宽”设为 15 以上，重新生成后再试。');return}ED.push();ED.items.push(...F);ED.change()};
 $('orot').onchange=e=>ED.set('r',+e.target.value);$('oscale').onchange=e=>ED.set('s',e.target.value/100);$('odel').onclick=()=>ED.remove();$('ocopy').onclick=()=>{const d=ED.items[ED.cur];if(!d)return;ED.push();const c=JSON.parse(JSON.stringify(d));if(c.pts)c.pts=c.pts.map(p=>[p[0]+15,p[1]+15]);else c.x+=20;ED.items.push(c);ED.cur=ED.items.length-1;ED.change()};
 $('undo').onclick=()=>ED.undo();$('dclear').onclick=()=>{if(ED.items.length){ED.push();ED.items=[];ED.cur=-1;ED.change()}};$('top').onclick=()=>{cam.el=1.5;cam.az=-Math.PI/2;if(ED.edit){cam.t[0]=ED.edit.lo[0]+ED.edit.n[0]*ED.edit.step/2;cam.t[1]=ED.edit.lo[1]+ED.edit.n[1]*ED.edit.step/2;cam.t[2]=ED.edit.top;cam.d=Math.max(...ED.edit.n)*ED.edit.step*1.9}$('s0').checked=false;draw()};
-$('dsave').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify(ED.items)],{type:'application/json'}));a.download='底座布置.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1e3)};$('dload').onclick=()=>$('dfile').click();$('dfile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const j=JSON.parse(await f.text());if(!Array.isArray(j))throw 0;ED.push();ED.items=j;ED.cur=-1;ED.change()}catch{ED.say('这个文件不是装饰布置')}};
+$('dsave').onclick=()=>{const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([JSON.stringify({theme:$('decor_theme').value,mount:$('decor_mount').value,items:ED.items})],{type:'application/json'}));a.download='底座布置.json';a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1e3)};$('dload').onclick=()=>$('dfile').click();$('dfile').onchange=async e=>{const f=e.target.files[0];e.target.value='';if(!f)return;try{const j=JSON.parse(await f.text()),L=Array.isArray(j)?j:j.items;if(!Array.isArray(L))throw 0;ED.push();ED.items=L;if(DECOR.themes[j.theme]||j.theme=='auto')$('decor_theme').value=was=j.theme;if(j.mount)$('decor_mount').value=j.mount;ED.cur=-1;ED.palette();ED.change()}catch{ED.say('这个文件不是装饰布置')}};
 $('apply').onclick=()=>{ED.applying=true;$('form').requestSubmit()};
 addEventListener('keydown',e=>{if(!ED.on()||/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)&&document.activeElement.type!='range'&&document.activeElement.type!='checkbox')return;if(e.key=='Escape')ED.pick(null);else if(e.key=='Enter'&&ED.tool=='fence'){e.preventDefault();ED.finish(false)}else if(e.key=='Delete'||e.key=='Backspace'){e.preventDefault();ED.remove()}else if(e.key=='r'||e.key=='R'){const d=ED.items[ED.cur];if(d&&d.type!='fence')ED.set('r',(d.r+15)%360)}else if((e.ctrlKey||e.metaKey)&&e.key=='z'){e.preventDefault();ED.undo()}})}
 if(APP){$('form').hidden=false;for(const[k,v]of Object.entries(APP)){const e=$(k);if(e.type=='checkbox')e.checked=v;else e.value=v}
+ED.palette();
 const md=()=>{document.querySelectorAll('[data-m]').forEach(e=>e.hidden=e.dataset.m!=$('mode').value);if($('mode').value=='stand'&&sel!==null)pick(null)};$('mode').onchange=()=>{md();if($('file').files[0])preview()};md();const st=$('stage');st.ondragover=e=>{e.preventDefault();st.classList.add('drop')};st.ondragleave=()=>st.classList.remove('drop');st.ondrop=e=>{e.preventDefault();st.classList.remove('drop');if(e.dataTransfer.files.length){$('file').files=e.dataTransfer.files;preview()}};
 async function send(url,wait){const f=$('file').files[0],M=$('msg');M.className='';if(!f){M.className='bad';M.textContent='请先选择模型文件';return}
 const q={name:f.name,box,decor:ED.items};for(const k of Object.keys(APP))q[k]=$(k).type=='checkbox'?$(k).checked:$(k).value;$('go').disabled=true;M.textContent=wait;
